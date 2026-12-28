@@ -2,7 +2,7 @@
   "version": 1,
   "branch": "iter/oss-driven-primitives",
   "status": "running",
-  "iteration": 10,
+  "iteration": 11,
   "consecutive_failures": 0,
   "active_target": "02-ghost-cms-core",
   "trigger_tag": "blood-safe-oss-primitive-loop",
@@ -94,7 +94,7 @@
         {
           "id": "S2-03",
           "title": "Controlled information-flow declassification (Draft -> Published projection)",
-          "status": "pending",
+          "status": "passed",
           "gaps": ["GAP-006"],
           "acceptance": "Host-enforced declassification primitive publishes only declared public projection fields; private draft leakage blocked by M1 flow."
         },

@@ -197,6 +197,50 @@ fn handle_content_post_by_slug(slug: [u8], slen: u64) -> i32 needs { Http, Data 
     respond_wrapped_array(200, b"posts", qbuf, qlen.to_u64())
 }
 
+fn handle_content_list_tags() -> i32 needs { Http, Data } {
+    let qbuf: [u8; 32768] = [0; 32768]
+    let qlen = Data.query(b"published_posts", b"", 50, 0, mut qbuf)
+    if qlen <= 2 {
+        let _ = Http.respond(200, b"{\"tags\":[]}")
+        return 0
+    }
+    let tbuf: [u8; 4096] = [0; 4096]
+    let tlen = collect_unique_tags_from_posts(qbuf, qlen.to_u64(), mut tbuf)
+    respond_wrapped_array(200, b"tags", tbuf, tlen)
+}
+
+fn handle_admin_update_post(id: [u8], ilen: u64, body: [u8], blen: u64) -> i32 needs { Http, Data } {
+    let status: [u8; 32] = [0; 32]
+    let slen = json_get_field(body, blen, b"status", mut status)
+    if eq_prefix(status, slen, b"published") {
+        // Host-enforced controlled declassification (ADR 0012):
+        // Guest never reads draft_posts here; host projects only allowed_fields
+        // into guest-read-only published_posts and stamps published_at.
+        let proj: [u8; 8192] = [0; 8192]
+        let plen = Data.declassify(b"publish_post", id[0..ilen], mut proj)
+        if plen <= 0 {
+            let _ = Http.respond(404, b"{\"errors\":{\"post\":[\"not found\"]}}")
+            return 0
+        }
+        let plen_u: u64 = plen.to_u64()
+        let rdoc: [u8; 8192] = [0; 8192]
+        if plen_u >= 2 && proj[plen_u - 1] == 125 {
+            let pos: u64 = append_bytes(mut rdoc, 0, proj, plen_u - 1)
+            pos = append_lit(mut rdoc, pos, b",\"status\":\"published\"}")
+            return respond_wrapped_single(200, b"posts", rdoc, pos)
+        }
+        return respond_wrapped_single(200, b"posts", proj, plen_u)
+    }
+
+    let existing: [u8; 8192] = [0; 8192]
+    let elen = Data.get(b"draft_posts", id[0..ilen], mut existing)
+    if elen <= 0 {
+        let _ = Http.respond(404, b"{\"errors\":{\"post\":[\"not found\"]}}")
+        return 0
+    }
+    respond_wrapped_single(200, b"posts", existing, elen.to_u64())
+}
+
 @export("handle")
 pub fn handle() -> i32 needs { Http, Data, Identity, Clock, Secret } {
     let method_buf: [u8; 16] = [0; 16]
@@ -213,8 +257,7 @@ pub fn handle() -> i32 needs { Http, Data, Identity, Clock, Secret } {
     if eq_prefix(method_buf, mlen, b"GET")
         && eq_prefix(path_buf, plen, b"/ghost/api/content/tags")
     {
-        let _ = Http.respond(200, b"{\"tags\":[]}")
-        return 0
+        return handle_content_list_tags()
     }
 
     let slug_buf: [u8; 128] = [0; 128]
@@ -244,6 +287,23 @@ pub fn handle() -> i32 needs { Http, Data, Identity, Clock, Secret } {
         && eq_prefix(path_buf, plen, b"/ghost/api/admin/posts")
     {
         return handle_admin_list_posts()
+    }
+
+    let id_buf: [u8; 128] = [0; 128]
+    if eq_prefix(method_buf, mlen, b"PUT") {
+        let ilen = extract_path_param(
+            path_buf,
+            plen,
+            b"/ghost/api/admin/posts/",
+            b"",
+            mut id_buf,
+        )
+        if ilen > 0 {
+            let body: [u8; 8192] = [0; 8192]
+            let blen = Http.body(mut body)
+            let blen_u: u64 = if blen > 0 { blen.to_u64() } else { 0 }
+            return handle_admin_update_post(id_buf, ilen.to_u64(), body, blen_u)
+        }
     }
 
     if eq_prefix(method_buf, mlen, b"POST")

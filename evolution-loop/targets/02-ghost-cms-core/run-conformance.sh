@@ -55,4 +55,5 @@ python3 "$ROOT/evolution-loop/scripts/hurl_runner.py" \
   --uid "gh$(date +%s)" \
   --var "admin_token=$ADMIN_TOKEN" \
   --var "member_token=$MEMBER_TOKEN" \
-  "$ROOT/evolution-loop/targets/02-ghost-cms-core/conformance/01_rbac_and_draft_isolation.hurl"
+  "$ROOT/evolution-loop/targets/02-ghost-cms-core/conformance/01_rbac_and_draft_isolation.hurl" \
+  "$ROOT/evolution-loop/targets/02-ghost-cms-core/conformance/02_declassify_publish.hurl"

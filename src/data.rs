@@ -127,6 +127,30 @@ pub fn project_json_array_bytes(raw: &[u8], allowed_fields: &[String]) -> Result
     Ok(serde_json::to_vec(&Value::Array(out))?)
 }
 
+/// Format epoch milliseconds as UTC ISO-8601 (`YYYY-MM-DDTHH:MM:SS.SSSZ`) using pure integer math.
+pub fn format_utc_iso8601_ms(epoch_ms: i64) -> String {
+    let ms_clamped = epoch_ms.max(0);
+    let total_secs = ms_clamped / 1000;
+    let millis = ms_clamped % 1000;
+    let days = total_secs / 86_400;
+    let secs_of_day = total_secs % 86_400;
+    let hour = secs_of_day / 3600;
+    let minute = (secs_of_day % 3600) / 60;
+    let second = secs_of_day % 60;
+
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { y + 1 } else { y };
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
+}
+
 /// Parse `k1=v1&k2=v2` filter string and verify every field is in the collection's allowlist.
 pub fn parse_filter(raw: &str, allowed_fields: &[String]) -> Result<Vec<(String, String)>> {
     ensure!(raw.len() <= MAX_FILTER_BYTES, "query filter too large");

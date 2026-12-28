@@ -676,4 +676,93 @@ impl<'a> Grant<'a> {
         self.time_left()?;
         Ok(bytes)
     }
+
+    /// Host-controlled information-flow declassification (ADR 0012 / GAP-006).
+    ///
+    /// Reads `rule.from_collection[id]` strictly inside trusted host code, strips all fields not
+    /// in `rule.allowed_fields`, upserts the sanitized projection into `rule.to_collection`, and
+    /// appends `FlowSource::Declassified { tenant, rule }` without clearing any pre-existing taint.
+    #[cfg(all(feature = "data", not(target_os = "hermit")))]
+    pub fn data_declassify(&self, rule_name: &str, id: &str) -> Result<Option<Vec<u8>>> {
+        self.time_left()?;
+        let rule = self
+            .policy
+            .data_declassification(rule_name)
+            .ok_or_else(|| anyhow::anyhow!("data declassification rule denied"))?;
+        ensure!(
+            rule.allows_subject(self.subject.as_ref()),
+            "data declassification role denied"
+        );
+        let from_col = self
+            .policy
+            .data_collection(&rule.from_collection)
+            .ok_or_else(|| anyhow::anyhow!("data source collection missing"))?;
+        ensure!(
+            from_col.allows_subject(self.subject.as_ref()),
+            "data source collection role denied"
+        );
+        let to_col = self
+            .policy
+            .data_collection(&rule.to_collection)
+            .ok_or_else(|| anyhow::anyhow!("data target collection missing"))?;
+        validate_record_id(id)?;
+        let backend = self
+            .data
+            .ok_or_else(|| anyhow::anyhow!("data backend unavailable"))?;
+        self.reserve_host_call()?;
+
+        let Some(raw_src) = backend.get(self.tenant, &rule.from_collection, id)? else {
+            self.time_left()?;
+            return Ok(None);
+        };
+        let mut src_val = parse_json_object(&raw_src, self.policy.data_max_record_bytes())?;
+        if rule.allowed_fields.iter().any(|f| f == "published_at")
+            && let Some(obj) = src_val.as_object_mut()
+            && obj.get("published_at").is_none_or(|v| v.is_null())
+        {
+            let raw_now = match self.clock {
+                Some(c) => c.now_ms()?,
+                None => SystemClock.now_ms()?,
+            };
+            let res_ms = if self.policy.uses_clock() {
+                self.policy.clock_resolution_ms()
+            } else {
+                1000
+            };
+            let now_ms = coarsen_ms(raw_now, res_ms)?;
+            obj.insert(
+                "published_at".to_owned(),
+                serde_json::Value::String(crate::data::format_utc_iso8601_ms(now_ms)),
+            );
+        }
+
+        let projected = crate::data::project_json_object(src_val, &rule.allowed_fields)?;
+        let projected_bytes = serde_json::to_vec(&projected)?;
+        ensure!(
+            projected_bytes.len() <= self.policy.data_max_record_bytes(),
+            "declassified record exceeds max_record_bytes"
+        );
+
+        let owner = self.subject.as_ref().map(|s| s.subject_id());
+        let outcome = backend.update(self.tenant, to_col, id, 0, owner, projected.clone())?;
+        match outcome {
+            DataWriteOutcome::Applied(_) => {}
+            DataWriteOutcome::NotFound => {
+                let ins = backend.insert(self.tenant, to_col, id, owner, projected)?;
+                ensure!(
+                    matches!(ins, DataWriteOutcome::Applied(_)),
+                    "declassified target insert failed"
+                );
+            }
+            _ => anyhow::bail!("declassified target update conflict"),
+        }
+
+        // Record ONLY the declassified label; never clear previously accumulated taints.
+        self.record_source(FlowSource::Declassified {
+            tenant: self.tenant.to_owned(),
+            rule: rule.name.clone(),
+        });
+        self.time_left()?;
+        Ok(Some(projected_bytes))
+    }
 }

@@ -15,5 +15,6 @@
 | [0009](0009-identity-auth-clock-primitives.md) | Subject/RBAC 只读上下文、受控认证凭据与粗粒度时钟原语 | 已采纳（原生运行时、HTTP 网关认证门禁与 SDK 落地，Hermit 显式拒绝） |
 | [0010](0010-declarative-data-primitive.md) | 声明式通用 Data 资源原语（零任意 SQL） | 已采纳（原生内存/SQLite 后端、CAS 与所有权隔离落地，Hermit 显式拒绝） |
 | [0011](0011-host-rbac-and-field-projection.md) | 宿主强制 RBAC 门禁与 Data 字段级读投影 | 已采纳（HTTP 路由与 Data 集合角色门禁、宿主字段白名单投影落地，Hermit 显式拒绝） |
+| [0012](0012-controlled-declassification-primitive.md) | 宿主受控信息流降级原语（Declassification） | 已采纳（声明式字段白名单投影发布与 M1 Network 降级标签联动落地，Hermit 显式拒绝） |
 
 新记录至少包含问题、状态、约束、已比较的选择、决定、负面影响、证据与重审条件。使用连续编号与描述性文件名。若涉及新增权限，写明默认行为和迁移影响。

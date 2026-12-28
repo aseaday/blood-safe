@@ -302,6 +302,34 @@ capabilities:
                 .to_string()
                 .contains("declarative data primitive is not yet supported on Hermit")
         );
+        let declassify_yaml = r#"
+application: declassifyapp
+capabilities:
+  data:
+    isolation: tenant
+    collections:
+      - name: drafts
+        operations: [get, insert]
+      - name: published
+        operations: [get]
+        readable_fields: [id, title]
+    declassifications:
+      - name: publish_post
+        from_collection: drafts
+        to_collection: published
+        allowed_fields: [id, title]
+        required_roles: [admin]
+  compute:
+    memory_pages: 64
+    fuel: 100000
+    host_calls: 10
+"#;
+        assert!(
+            select(declassify_yaml, pure_v1)
+                .unwrap_err()
+                .to_string()
+                .contains("declarative data primitive is not yet supported on Hermit")
+        );
     }
 
     #[test]

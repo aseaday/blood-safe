@@ -201,3 +201,26 @@
   - `cargo fmt && ./evolution-loop/scripts/loop-check.sh && cargo check --locked --no-default-features --lib`：**ALL CHECKS PASSED**（含 `tests/rbac_projection.rs` 4/4、全量 Rust 测试、`orders`/`compute`/`commerce` 回归、Target 1 全量 13/13 Hurl 套件、`ghost_cms` 2/2 Blood 单测及 Target 2 `01_rbac_and_draft_isolation.hurl` 9/9 请求通过）。
 - **未运行项与限制**：未在 QEMU 重跑 Hermit 镜像矩阵（Hermit Builder 已对 `capabilities.http`/`data` 显式拒绝）。
 - **下一轮（Iteration 11）最小任务**：攻克 **`GAP-006` + `S2-03` + `S2-05`**（或先攻克 `GAP-006` 宿主受控信息流降级原语 ADR 0012 并打通 `S2-03` 草稿发布 `02_declassify_publish.hurl`，随后在 `S2-05` 串联 `Network` Webhook 污点门禁）— 设计并落地 `capabilities.flow.declassifications` 与 `aegis_data_declassify` 原语，确保只有经宿主字段白名单投影并降级的记录才能写入 `published_posts` 并获得 `FlowSource::Declassified` 标签。
+
+## Iteration 11 — 攻克 `GAP-006` + 完成 `S2-03`：受控信息流降级原语（ADR 0012）与 Ghost 草稿发布/标签契约（2026-12-28）
+
+- **目标**：解决由 `TryGhost/Ghost` 草稿发布投影与 Webhook 污点控制驱动的 `GAP-006`，在可信宿主落地受控信息流降级原语（`capabilities.data.declassifications` + `aegis_data_declassify` + `FlowSourceSpec::Declassified`），并用纯 Blood 实现 Ghost Core `S2-03`（`PUT /ghost/api/admin/posts/{id}` 发布与 `GET /ghost/api/content/tags` 聚合）跑通冻结契约 `02_declassify_publish.hurl`。
+- **核心改动**：
+  - **决策与契约文档**：新增 `docs/adr/0012-controlled-declassification-primitive.md`，同步更新 `docs/adr/README.md`、`docs/05-manifest-spec.md`、`docs/08-wasm-runtime.md`。
+  - **Aegis 原语演进（策略 / ABI / 运行时 / SDK / Builder）**：
+    - `src/policy.rs`：新增 `DataDeclassificationPolicy`（`name`、`from_collection != to_collection`、已声明集合校验、`allowed_fields ⊆ to_collection.readable_fields`、`required_roles`）与 `FlowSourceSpec::Declassified(String)`（自定义 fail-closed 反序列化支持 `{declassified: <rule>}` 与 `declassified:<rule>`，解析期交叉校验引用规则已声明），扩展 `NetworkOperationPolicy::allows_source` 精确匹配 `(tenant, rule)`。
+    - `src/data.rs` & `src/grant.rs`：新增 `format_utc_iso8601_ms` 与 `Grant::data_declassify(rule, id)` — 在进入后端前校验规则与双集合 RBAC（拒绝时 0 后端访问），宿主直读源记录、按粗粒度 `Clock` 注入 `published_at`、严格裁剪 `allowed_fields` 后直接 upsert 至客体只读 `to_collection`，并**单调附加** `FlowSource::Declassified`（绝不清除既有 `TenantData`/`SecretDerived` 污点）。
+    - `src/abi.rs`、`src/runtime.rs`、`src/lib.rs`、`src/bin/aegis-sdk.rs`：新增可选导入 `aegis_data_declassify`（`(i32,i32,i32,i32,i32,i32)->i32`，仅当清单声明 `declassifications` 时授权并生成 `Data.declassify`）；`src/bin/aegis-builder.rs` 补齐 Hermit 显式拒绝 `data.declassifications` 的单测。
+  - **安全测试（允许 + 拒绝 + 恶意 Wasm 替换，宿主侧观测）**：
+    - `tests/declassification.rs`（5 项测试）：覆盖清单校验与交叉规则拒绝、未授权/错误签名导入拒绝、合法管理员发布投影 + `published_at` 注入 + `FlowSource::Declassified` 出网 Webhook 放行（宿主 `MemoryDataBackend` / `MemoryNetworkBackend` 实测）、匿名/`member`/未知规则拒绝且 0 后端访问、恶意 Wasm 污点洗白攻击（读 `members` 后调 `declassify` 再试图外发 -> M1 硬阻断 0 次出网）及恶意 Wasm 直接绕过写 `published_posts` 攻击（0 写入）。
+  - **Target 2 Ghost CMS Core `S2-03` 纯 Blood 实现**：
+    - `evolution-loop/targets/02-ghost-cms-core/app/{manifest.yaml,aegis.blood,package.blood,util.blood,lib.blood}`：声明 `publish_post` 降级规则并重新生成同步 SDK；`lib.blood` 的 `PUT /ghost/api/admin/posts/{id}` 仅调用 `Data.declassify("publish_post", id)`（零 `draft_posts` 读取，为 `S2-05` 发布 Webhook 保留干净降级污点），`GET /ghost/api/content/tags` 从 `published_posts` 去重聚合公开标签（附 Blood 单测）。
+    - `evolution-loop/targets/02-ghost-cms-core/run-conformance.sh`：接入 `01_rbac_and_draft_isolation.hurl` + `02_declassify_publish.hurl`。
+- **受影响的信任边界与不变量**：
+  - 保持 `I01–I07` 与 `F01–F04` 零退化，ABI v1/v2/v3 向后兼容；Hermit Builder 显式拒绝 `data.declassifications`。
+  - 新增宿主受控降级边界：客体对 `published_posts` 保持只读，只能经宿主白名单投影晋升；且降级从不清除高密污点，彻底杜绝污点洗白。
+- **验证命令与结果**：
+  - `cargo fmt && ./evolution-loop/scripts/loop-check.sh && cargo check --locked --no-default-features --lib && cargo fmt --manifest-path platform/hermit/Cargo.toml --check`：**ALL CHECKS PASSED**（含 `tests/declassification.rs` 5/5、`aegis-builder` 4/4、`tests/rbac_projection.rs` 4/4、全量 Rust 测试、`orders`/`compute`/`commerce` 回归、Target 1 全量 13/13 Hurl / 157 请求、`ghost_cms` 2/2 Blood 单测及 Target 2 `01_rbac_and_draft_isolation.hurl` 9/9 + `02_declassify_publish.hurl` 5/5 全部通过）。
+- **未运行项与限制**：未在 QEMU 重跑 Hermit 镜像矩阵（Hermit Builder 已对 `capabilities.http`/`data`/`declassifications` 显式拒绝）；`HttpGatewayServer` 尚未挂载 `NetworkBackend`（将在 `S2-05` 接入）。
+- **下一轮（Iteration 12）最小任务**：攻克 **`GAP-007` + `S2-04`（大对象媒体 Storage >4 KiB）** — 扩展 `capabilities.storage` 与宿主存储 ABI 支持 >4 KiB（如最大 64 KiB）大对象读写与租户原子配额（保留 `TenantStorage` M1 来源标签与 Hermit 显式拒绝，必要时写 ADR 0013），补齐允许/拒绝/超配额/恶意 Wasm 替换宿主实测，并在纯 Blood Ghost Core 中实现 `POST /ghost/api/admin/media/upload` 与 `GET /content/media/{key}` 跑通 `03_media_storage.hurl`。
+

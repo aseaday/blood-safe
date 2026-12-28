@@ -24,6 +24,7 @@
 | 条件导入（ADR 0010） | `env.aegis_data_update` | `(i32,i32,i32,i32,i32,i32,i32) → i32` | 支持乐观锁 `expected_version` 与 `owner_scoped` 校验；冲突码 `-1`/`-2`/`-3`/`-4` |
 | 条件导入（ADR 0010） | `env.aegis_data_delete` | `(i32,i32,i32,i32) → i32` | 删除同租户记录（含 `owner_scoped` 校验），返回 `1`（已删）、`0`（不存在）或 `-3`（越权） |
 | 条件导入（ADR 0010） | `env.aegis_data_query` | `(i32,i32,i32,i32,i32,i32,i32,i32) → i32` | 按 `filter_fields` 白名单条件与有界 `limit`/`offset` 倒序分页返回 JSON 数组 |
+| 条件导入（ADR 0012） | `env.aegis_data_declassify` | `(i32,i32,i32,i32,i32,i32) → i32` | 宿主按声明规则从源集合裁剪白名单字段写入目标集合并附加 `Declassified` 来源标签（不清除既有污点）；源缺失返 `0`，越权即 trap |
 
 [ABI 校验器](../src/abi.rs)不禁止全部额外导出，但不向它们授予新权限。只允许指定名称与签名的导入。没有 WASI、直接文件、网络、环境变量、任意 SQL 或原始密钥接口。客体可以自行调用其内部函数，不能依据构造函数恰好执行一次来维护安全状态。
 

@@ -6,6 +6,7 @@ extern service Data {
     fn update(col: [u8], id: [u8], expected_ver: i32, doc: [u8]) -> i32 = "aegis_data_update";
     fn delete(col: [u8], id: [u8]) -> i32 = "aegis_data_delete";
     fn query(col: [u8], filter: [u8], limit: i32, offset: i32, mut out: [u8]) -> i32 = "aegis_data_query";
+    fn declassify(rule: [u8], id: [u8], mut out: [u8]) -> i32 = "aegis_data_declassify";
 }
 
 extern service Secret {

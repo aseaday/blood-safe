@@ -2,6 +2,6 @@ Package {
     name: "ghost_cms"
     version: "0.1.0"
     ffi: Ffi {
-        symbols: ["handle", "aegis_data_get", "aegis_data_insert", "aegis_data_update", "aegis_data_delete", "aegis_data_query", "aegis_secret_token_issue", "aegis_http_method", "aegis_http_path", "aegis_http_query", "aegis_http_body", "aegis_http_respond", "aegis_identity_subject", "aegis_identity_roles", "aegis_clock_now_ms"]
+        symbols: ["handle", "aegis_data_get", "aegis_data_insert", "aegis_data_update", "aegis_data_delete", "aegis_data_query", "aegis_data_declassify", "aegis_secret_token_issue", "aegis_http_method", "aegis_http_path", "aegis_http_query", "aegis_http_body", "aegis_http_respond", "aegis_identity_subject", "aegis_identity_roles", "aegis_clock_now_ms"]
     }
 }

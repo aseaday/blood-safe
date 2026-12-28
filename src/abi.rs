@@ -28,6 +28,8 @@ pub const DATA_UPDATE: &str = "aegis_data_update";
 pub const DATA_DELETE: &str = "aegis_data_delete";
 #[cfg(all(feature = "data", not(target_os = "hermit")))]
 pub const DATA_QUERY: &str = "aegis_data_query";
+#[cfg(all(feature = "data", not(target_os = "hermit")))]
+pub const DATA_DECLASSIFY: &str = "aegis_data_declassify";
 #[cfg(feature = "secrets")]
 pub const SECRET_MAC: &str = "aegis_secret_mac";
 #[cfg(feature = "secrets")]
@@ -154,6 +156,14 @@ pub fn import_specs(policy: &Manifest) -> Vec<ImportSpec> {
                 name: DATA_QUERY,
                 signature: "(i32,i32,i32,i32,i32,i32,i32,i32)->i32",
                 permission: "data.query",
+                needs_memory: true,
+            });
+        }
+        if policy.uses_data_declassify() {
+            specs.push(ImportSpec {
+                name: DATA_DECLASSIFY,
+                signature: "(i32,i32,i32,i32,i32,i32)->i32",
+                permission: "data.declassify",
                 needs_memory: true,
             });
         }
@@ -294,7 +304,7 @@ fn matches_import_signature(name: &str, ty: &ExternType) -> bool {
         #[cfg(feature = "orders")]
         ORDER_CENTS => func.params() == [ValType::I32] && func.results() == [ValType::I64],
         #[cfg(all(feature = "data", not(target_os = "hermit")))]
-        DATA_GET | DATA_INSERT => {
+        DATA_GET | DATA_INSERT | DATA_DECLASSIFY => {
             func.params()
                 == [
                     ValType::I32,

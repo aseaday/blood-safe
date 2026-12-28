@@ -88,13 +88,49 @@ fn default_data_query_limit() -> usize {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RawDataDeclassification {
+    name: String,
+    from_collection: String,
+    to_collection: String,
+    allowed_fields: Vec<String>,
+    #[serde(default)]
+    required_roles: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawData {
     isolation: Isolation,
     collections: Vec<RawDataCollection>,
+    #[serde(default)]
+    declassifications: Vec<RawDataDeclassification>,
     #[serde(default = "default_data_record_bytes")]
     max_record_bytes: usize,
     #[serde(default = "default_data_query_limit")]
     max_query_limit: usize,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DataDeclassificationPolicy {
+    pub name: String,
+    pub from_collection: String,
+    pub to_collection: String,
+    pub allowed_fields: Vec<String>,
+    pub required_roles: Vec<String>,
+}
+
+impl DataDeclassificationPolicy {
+    pub fn allows_subject(&self, subject: Option<&crate::identity::SubjectContext>) -> bool {
+        if self.required_roles.is_empty() {
+            return true;
+        }
+        let Some(ctx) = subject else {
+            return false;
+        };
+        ctx.roles()
+            .iter()
+            .any(|role| self.required_roles.iter().any(|req| req == role))
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -132,6 +168,7 @@ impl DataCollectionPolicy {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct DataPolicy {
     pub(crate) collections: Vec<DataCollectionPolicy>,
+    pub(crate) declassifications: Vec<DataDeclassificationPolicy>,
     pub(crate) max_record_bytes: usize,
     pub(crate) max_query_limit: usize,
 }
@@ -229,13 +266,82 @@ pub(crate) struct ClockPolicy {
     pub(crate) resolution_ms: u64,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FlowSourceSpec {
     Public,
     TenantOrders,
     TenantStorage,
     SecretDerived,
+    Declassified(String),
+}
+
+impl<'de> serde::Deserialize<'de> for FlowSourceSpec {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct FlowSourceSpecVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for FlowSourceSpecVisitor {
+            type Value = FlowSourceSpec;
+
+            fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                f.write_str(
+                    "one of 'public', 'tenant_orders', 'tenant_storage', 'secret_derived', \
+                     'declassified:<rule>', or { declassified: <rule> }",
+                )
+            }
+
+            fn visit_str<E>(self, v: &str) -> std::result::Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match v {
+                    "public" => Ok(FlowSourceSpec::Public),
+                    "tenant_orders" => Ok(FlowSourceSpec::TenantOrders),
+                    "tenant_storage" => Ok(FlowSourceSpec::TenantStorage),
+                    "secret_derived" => Ok(FlowSourceSpec::SecretDerived),
+                    other => {
+                        if let Some(rule) = other.strip_prefix("declassified:")
+                            && !rule.is_empty()
+                        {
+                            return Ok(FlowSourceSpec::Declassified(rule.to_owned()));
+                        }
+                        Err(E::unknown_variant(
+                            other,
+                            &[
+                                "public",
+                                "tenant_orders",
+                                "tenant_storage",
+                                "secret_derived",
+                                "declassified:<rule>",
+                            ],
+                        ))
+                    }
+                }
+            }
+
+            fn visit_map<A>(self, mut map: A) -> std::result::Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut rule: Option<String> = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    if key != "declassified" {
+                        return Err(serde::de::Error::unknown_field(&key, &["declassified"]));
+                    }
+                    if rule.is_some() {
+                        return Err(serde::de::Error::duplicate_field("declassified"));
+                    }
+                    rule = Some(map.next_value::<String>()?);
+                }
+                let rule = rule.ok_or_else(|| serde::de::Error::missing_field("declassified"))?;
+                Ok(FlowSourceSpec::Declassified(rule))
+            }
+        }
+
+        deserializer.deserialize_any(FlowSourceSpecVisitor)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -497,7 +603,16 @@ impl NetworkOperationPolicy {
             } => {
                 src_tenant == tenant && self.allow_sources.contains(&FlowSourceSpec::SecretDerived)
             }
-            FlowSource::Declassified { .. } => false,
+            FlowSource::Declassified {
+                tenant: src_tenant,
+                rule,
+            } => {
+                src_tenant == tenant
+                    && self
+                        .allow_sources
+                        .iter()
+                        .any(|spec| matches!(spec, FlowSourceSpec::Declassified(r) if r == rule))
+            }
         }
     }
 }
@@ -578,6 +693,12 @@ impl Manifest {
     }
     pub fn data_allows_any(&self, op: DataOp) -> bool {
         self.data.collections.iter().any(|c| c.allows(op))
+    }
+    pub fn uses_data_declassify(&self) -> bool {
+        !self.data.declassifications.is_empty()
+    }
+    pub fn data_declassification(&self, name: &str) -> Option<&DataDeclassificationPolicy> {
+        self.data.declassifications.iter().find(|d| d.name == name)
     }
     pub fn data_max_record_bytes(&self) -> usize {
         self.data.max_record_bytes
@@ -807,6 +928,79 @@ impl Manifest {
                     readable_fields,
                 });
             }
+            ensure!(
+                raw.declassifications.len() <= 32,
+                "too many data declassifications"
+            );
+            let mut seen_declass = BTreeSet::new();
+            for rule in raw.declassifications {
+                ensure!(
+                    valid_identifier(&rule.name),
+                    "invalid data declassification name"
+                );
+                ensure!(
+                    seen_declass.insert(rule.name.clone()),
+                    "duplicate data declassification name"
+                );
+                ensure!(
+                    rule.from_collection != rule.to_collection,
+                    "data declassification from_collection and to_collection must differ"
+                );
+                ensure!(
+                    data.collections
+                        .iter()
+                        .any(|c| c.name == rule.from_collection),
+                    "data declassification from_collection not declared"
+                );
+                let to_col = data
+                    .collections
+                    .iter()
+                    .find(|c| c.name == rule.to_collection)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("data declassification to_collection not declared")
+                    })?;
+                ensure!(
+                    !rule.allowed_fields.is_empty() && rule.allowed_fields.len() <= 64,
+                    "invalid data declassification allowed_fields"
+                );
+                let mut allowed_fields = Vec::with_capacity(rule.allowed_fields.len());
+                for field in rule.allowed_fields {
+                    ensure!(
+                        valid_identifier(&field),
+                        "invalid data declassification field name"
+                    );
+                    if !to_col.readable_fields.is_empty() {
+                        ensure!(
+                            to_col.readable_fields.contains(&field),
+                            "data declassification allowed_field must be subset of to_collection readable_fields"
+                        );
+                    }
+                    if !allowed_fields.contains(&field) {
+                        allowed_fields.push(field);
+                    }
+                }
+                ensure!(
+                    rule.required_roles.len() <= 16,
+                    "too many data declassification required_roles"
+                );
+                let mut required_roles = Vec::with_capacity(rule.required_roles.len());
+                for role in rule.required_roles {
+                    ensure!(
+                        crate::identity::valid_role_name(&role),
+                        "invalid data declassification role name"
+                    );
+                    if !required_roles.contains(&role) {
+                        required_roles.push(role);
+                    }
+                }
+                data.declassifications.push(DataDeclassificationPolicy {
+                    name: rule.name,
+                    from_collection: rule.from_collection,
+                    to_collection: rule.to_collection,
+                    allowed_fields,
+                    required_roles,
+                });
+            }
             data.max_record_bytes = raw.max_record_bytes;
             data.max_query_limit = raw.max_query_limit;
         }
@@ -886,6 +1080,18 @@ impl Manifest {
                     (1..=MAX_IO_BYTES).contains(&op.max_response_bytes),
                     "invalid network max_response_bytes"
                 );
+                for src in &op.allow_sources {
+                    if let FlowSourceSpec::Declassified(rule) = src {
+                        ensure!(
+                            valid_identifier(rule),
+                            "invalid declassified flow source rule name"
+                        );
+                        ensure!(
+                            data.declassifications.iter().any(|d| d.name == *rule),
+                            "undeclared data declassification rule in network allow_sources"
+                        );
+                    }
+                }
                 network.operations.push(NetworkOperationPolicy {
                     name: op.name,
                     recipient: op.recipient,

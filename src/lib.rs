@@ -43,9 +43,9 @@ pub use grant::{Grant, Order, OrderStore};
 #[cfg(feature = "http")]
 pub use http::{HttpRequest, HttpResponse, HttpRunStats};
 pub use policy::{
-    DataCollectionPolicy, DataOp, FlowSourceSpec, HttpMethod, HttpRouteAuth, HttpRoutePolicy,
-    MAX_DATA_QUERY_LIMIT, MAX_DATA_RECORD_BYTES, MAX_HTTP_IO_BYTES, MAX_IO_BYTES, Manifest,
-    NetworkOperationPolicy, RecipientSpec, TokenIssuerPolicy,
+    DataCollectionPolicy, DataDeclassificationPolicy, DataOp, FlowSourceSpec, HttpMethod,
+    HttpRouteAuth, HttpRoutePolicy, MAX_DATA_QUERY_LIMIT, MAX_DATA_RECORD_BYTES, MAX_HTTP_IO_BYTES,
+    MAX_IO_BYTES, Manifest, NetworkOperationPolicy, RecipientSpec, TokenIssuerPolicy,
 };
 pub use runtime::RunMetrics;
 
@@ -108,6 +108,11 @@ impl HostOps for GrantHost<'_> {
         offset: usize,
     ) -> Result<Vec<u8>> {
         self.0.data_query(col, filter, limit, offset)
+    }
+
+    #[cfg(all(feature = "data", not(target_os = "hermit")))]
+    fn data_declassify(&mut self, rule: &str, id: &str) -> Result<Option<Vec<u8>>> {
+        self.0.data_declassify(rule, id)
     }
 
     #[cfg(feature = "secrets")]
@@ -218,6 +223,11 @@ impl HostOps for HttpGrantHost<'_> {
         offset: usize,
     ) -> Result<Vec<u8>> {
         self.grant.data_query(col, filter, limit, offset)
+    }
+
+    #[cfg(all(feature = "data", not(target_os = "hermit")))]
+    fn data_declassify(&mut self, rule: &str, id: &str) -> Result<Option<Vec<u8>>> {
+        self.grant.data_declassify(rule, id)
     }
 
     #[cfg(feature = "secrets")]

@@ -47,6 +47,10 @@ pub(crate) trait HostOps {
     ) -> Result<Vec<u8>> {
         anyhow::bail!("data primitive unavailable")
     }
+    #[cfg(all(feature = "data", not(target_os = "hermit")))]
+    fn data_declassify(&mut self, _rule: &str, _id: &str) -> Result<Option<Vec<u8>>> {
+        anyhow::bail!("data declassify unavailable")
+    }
     #[cfg(feature = "secrets")]
     fn secret_mac(&mut self, op: &str, msg: &[u8]) -> Result<[u8; MAC_BYTES]>;
     #[cfg(feature = "secrets")]
@@ -392,6 +396,37 @@ fn instantiate<H: HostOps>(
                         .data_query(&col, &filter, limit as usize, offset as usize)
                         .map_err(|e| wasmi::Error::new(e.to_string()))?;
                     write_guest_bytes_bounded(&mut caller, out_ptr, out_cap, &bytes, max_rec)
+                },
+            )?;
+        }
+        if policy.uses_data_declassify() {
+            linker.func_wrap(
+                crate::abi::HOST,
+                crate::abi::DATA_DECLASSIFY,
+                move |mut caller: wasmi::Caller<'_, Session<H>>,
+                      rule_ptr: i32,
+                      rule_len: i32,
+                      id_ptr: i32,
+                      id_len: i32,
+                      out_ptr: i32,
+                      out_cap: i32| {
+                    let rule = read_guest_str(&caller, rule_ptr, rule_len)?;
+                    let id = read_guest_str(&caller, id_ptr, id_len)?;
+                    let val = caller
+                        .data_mut()
+                        .host
+                        .data_declassify(&rule, &id)
+                        .map_err(|e| wasmi::Error::new(e.to_string()))?;
+                    match val {
+                        Some(bytes) => write_guest_bytes_bounded(
+                            &mut caller,
+                            out_ptr,
+                            out_cap,
+                            &bytes,
+                            max_rec,
+                        ),
+                        None => Ok(0_i32),
+                    }
                 },
             )?;
         }

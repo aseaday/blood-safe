@@ -414,6 +414,127 @@ pub fn build_filter(field: [u8], val: [u8], val_len: u64, mut out: [u8]) -> u64 
     append_bytes(mut out, pos, val, val_len)
 }
 
+fn tag_already_present(out: [u8], out_len: u64, tok: [u8], tok_len: u64) -> bool {
+    let i: u64 = 0
+    while i + tok_len + 2 <= out_len {
+        if (out[i] == 91 || out[i] == 44) && out[i + 1] == 34 {
+            let j: u64 = 0
+            let ok: bool = true
+            while j < tok_len {
+                if out[i + 2 + j] != tok[j] {
+                    ok = false
+                    break
+                }
+                j = j + 1
+            }
+            if ok && i + 2 + tok_len < out_len && out[i + 2 + tok_len] == 34 {
+                return true
+            }
+        }
+        i = i + 1
+    }
+    false
+}
+
+pub fn collect_unique_tags_from_posts(posts_json: [u8], plen: u64, mut out: [u8]) -> u64 {
+    let w: u64 = append_lit(mut out, 0, b"[")
+    let count: u64 = 0
+    let tok: [u8; 128] = [0; 128]
+    let i: u64 = 0
+    while i < plen && i < posts_json.len() {
+        if posts_json[i] == 34 {
+            let end_q: u64 = i + 1
+            let is_tags: bool = true
+            let k: u64 = 0
+            let key = b"tags"
+            while end_q < plen && end_q < posts_json.len() {
+                let c: u8 = posts_json[end_q]
+                if c == 92 && end_q + 1 < plen {
+                    is_tags = false
+                    end_q = end_q + 2
+                    continue
+                }
+                if c == 34 {
+                    break
+                }
+                if k >= 4 || c != key[k] {
+                    is_tags = false
+                }
+                k = k + 1
+                end_q = end_q + 1
+            }
+            if end_q >= plen || posts_json[end_q] != 34 {
+                break
+            }
+            let p: u64 = end_q + 1
+            while p < plen && is_ws(posts_json[p]) {
+                p = p + 1
+            }
+            if is_tags && k == 4 && p < plen && posts_json[p] == 58 {
+                p = p + 1
+                while p < plen && is_ws(posts_json[p]) {
+                    p = p + 1
+                }
+                if p < plen && posts_json[p] == 91 {
+                    p = p + 1
+                    while p < plen {
+                        while p < plen && (is_ws(posts_json[p]) || posts_json[p] == 44) {
+                            p = p + 1
+                        }
+                        if p >= plen || posts_json[p] == 93 {
+                            if p < plen {
+                                p = p + 1
+                            }
+                            break
+                        }
+                        if posts_json[p] != 34 {
+                            break
+                        }
+                        p = p + 1
+                        let tlen: u64 = 0
+                        while p < plen {
+                            let vc: u8 = posts_json[p]
+                            if vc == 34 {
+                                p = p + 1
+                                break
+                            }
+                            if vc == 92 && p + 1 < plen {
+                                if tlen + 2 <= tok.len() {
+                                    tok[tlen] = vc
+                                    tok[tlen + 1] = posts_json[p + 1]
+                                    tlen = tlen + 2
+                                }
+                                p = p + 2
+                                continue
+                            }
+                            if tlen < tok.len() {
+                                tok[tlen] = vc
+                                tlen = tlen + 1
+                            }
+                            p = p + 1
+                        }
+                        if tlen > 0 && !tag_already_present(out, w, tok, tlen) {
+                            if count > 0 {
+                                w = append_lit(mut out, w, b",")
+                            }
+                            w = append_lit(mut out, w, b"\"")
+                            w = append_bytes(mut out, w, tok, tlen)
+                            w = append_lit(mut out, w, b"\"")
+                            count = count + 1
+                        }
+                    }
+                    i = p
+                    continue
+                }
+            }
+            i = end_q + 1
+            continue
+        }
+        i = i + 1
+    }
+    append_lit(mut out, w, b"]")
+}
+
 test "ghost util slugify and json parsing work cleanly" {
     let sl: [u8; 64] = [0; 64]
     let slen = slugify_title(b"Secret Roadmap 42", 17, mut sl)
@@ -423,4 +544,9 @@ test "ghost util slugify and json parsing work cleanly" {
     let out: [u8; 64] = [0; 64]
     assert json_get_field(doc, doc.len(), b"title", mut out) == 2
     assert json_get_str_array(doc, doc.len(), b"tags", mut out) == 9
+
+    let posts = b"[{\"id\":\"1\",\"tags\":[\"aegis\",\"release-1\"]},{\"id\":\"2\",\"tags\":[\"aegis\",\"aegis-2\"]}]"
+    let tags_out: [u8; 128] = [0; 128]
+    let tlen = collect_unique_tags_from_posts(posts, posts.len(), mut tags_out)
+    assert eq_prefix(tags_out, tlen.to_i32(), b"[\"aegis\",\"release-1\",\"aegis-2\"]")
 }

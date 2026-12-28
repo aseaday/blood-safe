@@ -60,6 +60,12 @@ capabilities:
         operations: [get, query]
         filter_fields: [slug]
         readable_fields: [id, slug, title, html, tags, published_at]
+    declassifications:
+      - name: publish_post
+        from_collection: draft_posts
+        to_collection: published_posts
+        allowed_fields: [id, slug, title, html, tags, published_at]
+        required_roles: [admin, editor]
   identity:
     read: [subject, roles]
   clock:
