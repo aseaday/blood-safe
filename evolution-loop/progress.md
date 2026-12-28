@@ -138,3 +138,23 @@
     - 既有 `auth.hurl`（20）、`errors_auth.hurl`（23）、`profiles.hurl`（7）、`errors_profiles.hurl`（6）、`articles.hurl`（17）、`errors_articles.hurl`（20）、`pagination.hurl`（7）— 全部 **PASS**。
 - **未运行项与限制**：本轮未修改底座/内核源码，未在 QEMU 重跑 Hermit 镜像矩阵。
 - **下一轮（Iteration 8）最小任务**：攻克 `S1-06` — 实现 RealWorld Comments（`POST/GET /api/articles/{slug}/comments`、`DELETE /api/articles/{slug}/comments/{id}`，含整数自增评论 ID 与 `owner_scoped: true` 评论所有权隔离）与 Favorites（`POST/DELETE /api/articles/{slug}/favorite`、`?favorited=` 过滤、文章 `favorited` / `favoritesCount` 实时计算），跑通剩余 4 个未修改上游 Hurl 套件（`comments.hurl`、`errors_comments.hurl`、`favorites.hurl`、`errors_authorization.hurl`），实现 Target 1 全量 13/13 Hurl 套件 100% 绿灯！
+
+## Iteration 8 — 完成 `S1-06` & `S1-07`：Target 1（RealWorld Conduit CMS）全量 13/13 官方 Hurl 套件 100% 通过，自动切换至 Target 2（Ghost CMS Core）（2026-12-28）
+
+- **目标**：纯用 Blood 完成 RealWorld Comments 与 Favorites 全套接口，跑通剩余全部 4 个未修改上游 Hurl 套件（`comments.hurl`、`errors_comments.hurl`、`favorites.hurl`、`errors_authorization.hurl`），并补充 `comments`/`favorites` 宿主强制 `owner_scoped` 恶意 Wasm 替换测试，完成 Target 1（`01-realworld-cms`）全部 7 个切片与 13/13 官方契约验收。
+- **核心改动**：
+  - **纯 Blood 业务与清单元数据**：
+    - `evolution-loop/targets/01-realworld-cms/app/manifest.yaml`：新增 3 条评论路由及两个 `owner_scoped: true` 集合（`comments`、`favorites`），ABI 导入零扩张。
+    - `evolution-loop/targets/01-realworld-cms/app/json.blood`：新增两段动态路径参数解析函数 `extract_two_path_params`（支持 `/api/articles/{slug}/comments/{id}`）。
+    - `evolution-loop/targets/01-realworld-cms/app/comments.blood`：实现 `POST/DELETE /api/articles/{slug}/favorite`（独立 `owner_scoped` `favorites` 集合，收藏他人文章无需文章写权限且实时统计 `favorited` / `favoritesCount`）、`POST/GET /api/articles/{slug}/comments`（单调正整数评论 ID）、`DELETE /api/articles/{slug}/comments/{id}`（宿主 `owner_scoped` `-3` 映射为 `403`）及 Blood 单测。
+    - `evolution-loop/targets/01-realworld-cms/app/articles.blood` & `lib.blood`：接入实时 `article_favorite_stats`、`GET /api/articles?favorited=<username>` 过滤及完整评论/收藏路由分发。
+  - **全量契约与安全回归**：
+    - `evolution-loop/targets/01-realworld-cms/run-conformance.sh`：接入全部 **13/13** 个未修改上游 RealWorld `.hurl` 文件（共 **157 个 HTTP 请求**）。
+    - `tests/http_gateway.rs`：新增 `conduit_comments_and_favorites_owner_scoped_blocks_malicious_wasm`，在真实 `conduit_cms` 清单下实测 Bob 会话的恶意 Wasm 无法删除 Alice 的评论或收藏（宿主返回 `-3` 且宿主 `DataBackend` 中记录均完好）。
+- **里程碑总结（Target 1 `01-realworld-cms` Completed）**：
+  - 在 8 轮迭代中以真实开源项目 `realworld-apps/realworld` 驱动沉淀了 **ADR 0008 / 0009 / 0010**（ABI v3 HTTP 网关与路由特异性防遮蔽、Subject/RBAC 只读身份与网关预鉴权、租户隔离密码 KDF 与角色受限 Token 签发、粗粒度时钟、声明式参数化 SQLite/内存 Data 集合与宿主强制 `owner_scoped` 所有权隔离），零 WASI、零原始 SQL、零原始密钥暴露、零原始 Socket，全量保持 `I01–I07` 与 `F01–F04` 零退化。
+- **验证命令与结果**：
+  - `cargo fmt && ./evolution-loop/scripts/loop-check.sh && cargo check --locked --no-default-features --lib`：**ALL CHECKS PASSED**（含 11/11 Blood 单测、`orders`/`compute`/`commerce` 回归、全量 Rust 安全与集成测试）。
+  - 上游未修改 RealWorld Hurl 全套（SQLite 持久化）：**13/13 套件、157/157 请求 100% PASS**（`auth`, `errors_auth`, `profiles`, `errors_profiles`, `articles`, `errors_articles`, `pagination`, `feed`, `tags`, `comments`, `errors_comments`, `favorites`, `errors_authorization`）。
+- **未运行项与限制**：本轮未改动内核源码，未在 QEMU 重跑 Hermit 镜像矩阵。
+- **下一轮（Iteration 9）最小任务**：正式启动 **Target 2（`02-ghost-cms-core` — `TryGhost/Ghost`）** 的 `S2-01` — 从 GitHub 拉取 `TryGhost/Ghost` 上游 Content API / Admin API 规范与测试契约至 `evolution-loop/targets/02-ghost-cms-core/upstream/`，梳理字段级 RBAC（Draft vs Published）、受控信息流降级（`GAP-006`）、大对象媒体存储（`GAP-007`）与发布 Webhook 契约并冻结黑盒验收用例。

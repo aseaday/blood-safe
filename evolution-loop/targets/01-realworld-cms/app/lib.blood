@@ -104,10 +104,45 @@ pub fn handle() -> i32 needs { Http, Data, Identity, Clock, Secret } {
         }
     }
 
-    if eq_prefix(method_buf, mlen, b"POST") || eq_prefix(method_buf, mlen, b"DELETE") {
+    if eq_prefix(method_buf, mlen, b"POST") {
         let slen = extract_path_param(path_buf, plen, b"/api/articles/", b"/favorite", mut slug_buf)
         if slen > 0 {
-            return handle_favorite_missing_check(slug_buf, slen.to_u64())
+            return handle_favorite_article(slug_buf, slen.to_u64())
+        }
+        let cslen = extract_path_param(path_buf, plen, b"/api/articles/", b"/comments", mut slug_buf)
+        if cslen > 0 {
+            let body: [u8; 4096] = [0; 4096]
+            let blen = Http.body(mut body)
+            let blen_u: u64 = if blen > 0 { blen.to_u64() } else { 0 }
+            return handle_create_comment(slug_buf, cslen.to_u64(), body, blen_u)
+        }
+    }
+
+    if eq_prefix(method_buf, mlen, b"GET") {
+        let cslen = extract_path_param(path_buf, plen, b"/api/articles/", b"/comments", mut slug_buf)
+        if cslen > 0 {
+            return handle_list_comments(slug_buf, cslen.to_u64())
+        }
+    }
+
+    if eq_prefix(method_buf, mlen, b"DELETE") {
+        let slen = extract_path_param(path_buf, plen, b"/api/articles/", b"/favorite", mut slug_buf)
+        if slen > 0 {
+            return handle_unfavorite_article(slug_buf, slen.to_u64())
+        }
+        let cid_buf: [u8; 64] = [0; 64]
+        let packed = extract_two_path_params(
+            path_buf,
+            plen,
+            b"/api/articles/",
+            b"/comments/",
+            mut slug_buf,
+            mut cid_buf,
+        )
+        if packed > 0 {
+            let slen2: i32 = packed / 65536
+            let idlen: i32 = packed % 65536
+            return handle_delete_comment(slug_buf, slen2.to_u64(), cid_buf, idlen.to_u64())
         }
     }
 

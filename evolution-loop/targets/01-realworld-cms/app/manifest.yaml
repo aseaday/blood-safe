@@ -50,6 +50,15 @@ capabilities:
       - method: DELETE
         path: "/api/articles/{slug}/favorite"
         auth: required
+      - method: GET
+        path: "/api/articles/{slug}/comments"
+        auth: optional
+      - method: POST
+        path: "/api/articles/{slug}/comments"
+        auth: required
+      - method: DELETE
+        path: "/api/articles/{slug}/comments/{id}"
+        auth: required
     max_request_bytes: 16384
     max_response_bytes: 32768
   data:
@@ -69,6 +78,14 @@ capabilities:
         operations: [get, insert, update, delete, query]
         owner_scoped: true
         filter_fields: [author_id, tag_list]
+      - name: comments
+        operations: [get, insert, delete, query]
+        owner_scoped: true
+        filter_fields: [article_slug]
+      - name: favorites
+        operations: [get, insert, delete, query]
+        owner_scoped: true
+        filter_fields: [user_id, article_slug]
   identity:
     read: [subject, roles]
   clock:

@@ -62,4 +62,8 @@ python3 "$ROOT/evolution-loop/scripts/hurl_runner.py" \
   "$ROOT/evolution-loop/targets/01-realworld-cms/upstream/hurl/errors_articles.hurl" \
   "$ROOT/evolution-loop/targets/01-realworld-cms/upstream/hurl/pagination.hurl" \
   "$ROOT/evolution-loop/targets/01-realworld-cms/upstream/hurl/feed.hurl" \
-  "$ROOT/evolution-loop/targets/01-realworld-cms/upstream/hurl/tags.hurl"
+  "$ROOT/evolution-loop/targets/01-realworld-cms/upstream/hurl/tags.hurl" \
+  "$ROOT/evolution-loop/targets/01-realworld-cms/upstream/hurl/comments.hurl" \
+  "$ROOT/evolution-loop/targets/01-realworld-cms/upstream/hurl/errors_comments.hurl" \
+  "$ROOT/evolution-loop/targets/01-realworld-cms/upstream/hurl/favorites.hurl" \
+  "$ROOT/evolution-loop/targets/01-realworld-cms/upstream/hurl/errors_authorization.hurl"

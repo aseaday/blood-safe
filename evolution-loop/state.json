@@ -2,9 +2,9 @@
   "version": 1,
   "branch": "iter/oss-driven-primitives",
   "status": "running",
-  "iteration": 7,
+  "iteration": 8,
   "consecutive_failures": 0,
-  "active_target": "01-realworld-cms",
+  "active_target": "02-ghost-cms-core",
   "trigger_tag": "blood-safe-oss-primitive-loop",
   "trigger_id": "f0eb5bda-8647-5c8f-9ca2-dc428170ec82",
   "targets": [
@@ -15,7 +15,7 @@
       "upstream_repo": "realworld-apps/realworld",
       "upstream_spec_dir": "evolution-loop/targets/01-realworld-cms/upstream",
       "oracle": "Official OpenAPI spec + 13 Hurl conformance suites under upstream/hurl/",
-      "status": "in_progress",
+      "status": "completed",
       "slices": [
         {
           "id": "S1-01",
@@ -55,14 +55,14 @@
         {
           "id": "S1-06",
           "title": "Comments & Favorites (/articles/{slug}/comments, /favorite)",
-          "status": "pending",
+          "status": "passed",
           "gaps": ["GAP-004"],
           "acceptance": "comments.hurl, errors_comments.hurl, favorites.hurl, and errors_authorization.hurl pass 100%."
         },
         {
           "id": "S1-07",
           "title": "Full RealWorld Conduit conformance & security regression",
-          "status": "pending",
+          "status": "passed",
           "gaps": [],
           "acceptance": "All 13 upstream Hurl test files pass end-to-end against Blood-compiled Wasm running on Aegis, plus full cargo test + security invariant regression."
         }
@@ -75,7 +75,7 @@
       "upstream_repo": "TryGhost/Ghost",
       "upstream_spec_dir": "evolution-loop/targets/02-ghost-cms-core/upstream",
       "oracle": "Upstream Content/Admin API specs for posts/tags/members/media/webhooks",
-      "status": "pending",
+      "status": "in_progress",
       "slices": [
         {
           "id": "S2-01",

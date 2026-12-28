@@ -306,6 +306,69 @@ pub fn extract_path_param(
     w.to_i32()
 }
 
+// Parse `/api/articles/{slug}/comments/{id}` style paths:
+// matches `prefix + <seg1> + mid + <seg2>` with no extra slashes.
+// Writes `<seg1>` into `out1`, `<seg2>` into `out2`, returns `(len1 << 16) | len2` or -1.
+pub fn extract_two_path_params(
+    path: [u8],
+    plen: i32,
+    prefix: [u8],
+    mid: [u8],
+    mut out1: [u8],
+    mut out2: [u8],
+) -> i32 {
+    if plen <= 0 {
+        return -1
+    }
+    let plen_u: u64 = plen.to_u64()
+    let pre_len: u64 = prefix.len()
+    let mid_len: u64 = mid.len()
+    if plen_u <= pre_len + mid_len + 1 || plen_u > path.len() {
+        return -1
+    }
+    let i: u64 = 0
+    while i < pre_len {
+        if path[i] != prefix[i] {
+            return -1
+        }
+        i = i + 1
+    }
+    // Find slash ending seg1.
+    let seg1_end: u64 = pre_len
+    while seg1_end < plen_u && path[seg1_end] != 47 {
+        seg1_end = seg1_end + 1
+    }
+    if seg1_end == pre_len || seg1_end + mid_len >= plen_u {
+        return -1
+    }
+    let m: u64 = 0
+    while m < mid_len {
+        if path[seg1_end + m] != mid[m] {
+            return -1
+        }
+        m = m + 1
+    }
+    let seg2_start: u64 = seg1_end + mid_len
+    if seg2_start >= plen_u {
+        return -1
+    }
+    let k: u64 = seg2_start
+    while k < plen_u {
+        if path[k] == 47 {
+            return -1
+        }
+        k = k + 1
+    }
+    let len1: u64 = seg1_end - pre_len
+    let len2: u64 = plen_u - seg2_start
+    if len1 > out1.len() || len2 > out2.len() || len1 > 4096 || len2 > 4096 {
+        return -1
+    }
+    let _ = append_bytes(mut out1, 0, path[pre_len..seg1_end], len1)
+    let _ = append_bytes(mut out2, 0, path[seg2_start..plen_u], len2)
+    (len1.to_i32() * 65536) + len2.to_i32()
+}
+
 // Extract a non-negative integer field value from JSON object; returns -1 if missing/non-int.
 pub fn json_get_i64(doc: [u8], doc_len: u64, key: [u8]) -> i64 {
     let klen: u64 = key.len()

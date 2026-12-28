@@ -67,8 +67,13 @@ pub fn append_article_json(
     let updated_ms: i64 = json_get_i64(doc, dlen, b"updated_at_ms")
     let author_id: [u8; 128] = [0; 128]
     let aid_len = json_get_field(doc, dlen, b"author_id", mut author_id)
-    let fav_raw: i64 = json_get_i64(doc, dlen, b"favorites_count")
-    let fav_count: i64 = if fav_raw < 0 { 0 } else { fav_raw }
+    let fav_stats: i64 = if slen > 0 {
+        article_favorite_stats(slug, slen.to_u64(), viewer_id, viewer_len)
+    } else {
+        0
+    }
+    let fav_count: i64 = fav_stats / 2
+    let is_fav: bool = (fav_stats % 2) == 1
 
     let uname: [u8; 128] = [0; 128]
     let ulen: i32 = 0
@@ -127,7 +132,11 @@ pub fn append_article_json(
     cur = append_bytes(mut out, cur, c_iso, c_len)
     cur = append_lit(mut out, cur, b"\",\"updatedAt\":\"")
     cur = append_bytes(mut out, cur, u_iso, u_len)
-    cur = append_lit(mut out, cur, b"\",\"favorited\":false,\"favoritesCount\":")
+    if is_fav {
+        cur = append_lit(mut out, cur, b"\",\"favorited\":true,\"favoritesCount\":")
+    } else {
+        cur = append_lit(mut out, cur, b"\",\"favorited\":false,\"favoritesCount\":")
+    }
     cur = append_i64_dec(mut out, cur, fav_count)
     cur = append_lit(mut out, cur, b",\"author\":{\"username\":\"")
     if ulen > 0 {
@@ -451,6 +460,37 @@ pub fn handle_list_articles(query: [u8], qlen: u64) -> i32 needs { Http, Data, I
         flen = append_bytes(mut fbuf, flen, tag_val, tvlen.to_u64())
     }
 
+    let fav_user: [u8; 128] = [0; 128]
+    let fav_ulen = query_get_param(query, qlen, b"favorited", mut fav_user)
+    let filter_by_fav: bool = false
+    let favs_buf: [u8; 8192] = [0; 8192]
+    let favs_len: u64 = 0
+    if fav_ulen > 0 {
+        let uf2: [u8; 256] = [0; 256]
+        let uflen2 = build_filter(b"username", fav_user, fav_ulen.to_u64(), mut uf2)
+        let uq2: [u8; 2048] = [0; 2048]
+        let uqlen2 = Data.query(b"users", uf2[0..uflen2], 1, 0, mut uq2)
+        if uqlen2 <= 2 {
+            let _ = Http.respond(200, b"{\"articles\":[],\"articlesCount\":0}")
+            return 0
+        }
+        let fuid: [u8; 128] = [0; 128]
+        let fuid_len = json_get_field(uq2, uqlen2.to_u64(), b"id", mut fuid)
+        if fuid_len <= 0 {
+            let _ = Http.respond(200, b"{\"articles\":[],\"articlesCount\":0}")
+            return 0
+        }
+        let ff: [u8; 256] = [0; 256]
+        let fflen = build_filter(b"user_id", fuid, fuid_len.to_u64(), mut ff)
+        let fqlen = Data.query(b"favorites", ff[0..fflen], 50, 0, mut favs_buf)
+        if fqlen <= 2 {
+            let _ = Http.respond(200, b"{\"articles\":[],\"articlesCount\":0}")
+            return 0
+        }
+        filter_by_fav = true
+        favs_len = fqlen.to_u64()
+    }
+
     let limit: i64 = 20
     let lim_str: [u8; 32] = [0; 32]
     let lslen = query_get_param(query, qlen, b"limit", mut lim_str)
@@ -488,6 +528,7 @@ pub fn handle_list_articles(query: [u8], qlen: u64) -> i32 needs { Http, Data, I
     let total: i64 = 0
     let emitted: i64 = 0
     let cursor: u64 = 0
+    let cur_slug: [u8; 128] = [0; 128]
     while cursor < qrlen_u {
         let obj_start = json_find_obj_start(qbuf, qrlen_u, cursor)
         if obj_start < 0 {
@@ -499,14 +540,23 @@ pub fn handle_list_articles(query: [u8], qlen: u64) -> i32 needs { Http, Data, I
         }
         let s_u: u64 = obj_start.to_u64()
         let e_u: u64 = obj_end.to_u64()
-        if total >= offset && emitted < limit {
-            if emitted > 0 {
-                pos = append_lit(mut out, pos, b",")
+        let keep: bool = true
+        if filter_by_fav {
+            let cslen = json_get_field(qbuf[s_u..e_u], e_u - s_u, b"slug", mut cur_slug)
+            if cslen <= 0 || !fav_list_contains_slug(favs_buf, favs_len, cur_slug, cslen.to_u64()) {
+                keep = false
             }
-            pos = append_article_json(mut out, pos, qbuf[s_u..e_u], e_u - s_u, false, subj, vlen_u)
-            emitted = emitted + 1
         }
-        total = total + 1
+        if keep {
+            if total >= offset && emitted < limit {
+                if emitted > 0 {
+                    pos = append_lit(mut out, pos, b",")
+                }
+                pos = append_article_json(mut out, pos, qbuf[s_u..e_u], e_u - s_u, false, subj, vlen_u)
+                emitted = emitted + 1
+            }
+            total = total + 1
+        }
         cursor = e_u
     }
     pos = append_lit(mut out, pos, b"],\"articlesCount\":")
@@ -749,17 +799,6 @@ pub fn handle_get_tags() -> i32 needs { Http, Data } {
     let out: [u8; 4096] = [0; 4096]
     let pos = collect_unique_tags(qbuf, qrlen.to_u64(), mut out)
     let _ = Http.respond(200, out[0..pos])
-    0
-}
-
-pub fn handle_favorite_missing_check(slug: [u8], slen: u64) -> i32 needs { Http, Data } {
-    let doc: [u8; 8192] = [0; 8192]
-    let dlen = Data.get(b"articles", slug[0..slen], mut doc)
-    if dlen <= 0 {
-        let _ = Http.respond(404, b"{\"errors\":{\"article\":[\"not found\"]}}")
-        return 0
-    }
-    let _ = Http.respond(501, b"{\"errors\":{\"favorite\":[\"not implemented\"]}}")
     0
 }
 

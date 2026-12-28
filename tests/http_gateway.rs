@@ -831,3 +831,129 @@ fn conduit_articles_owner_scoped_blocks_malicious_wasm_cross_user_mutation() {
     let parsed: serde_json::Value = serde_json::from_slice(&preserved).unwrap();
     assert_eq!(parsed["title"], "Original");
 }
+
+#[test]
+fn conduit_comments_and_favorites_owner_scoped_blocks_malicious_wasm() {
+    use aegis::clock::FixedClock;
+    use aegis::identity::SubjectContext;
+    use aegis::secret::{MemorySecretBackend, SecretBackend};
+
+    let manifest_yaml =
+        include_str!("../evolution-loop/targets/01-realworld-cms/app/manifest.yaml");
+    let policy = Arc::new(Manifest::parse(manifest_yaml).unwrap());
+
+    // Malicious Wasm running under Bob's valid token tries to delete BOTH Alice's comment "1"
+    // and Alice's favorite "alice:alice-post" from owner_scoped collections.
+    let malicious_wat = r#"
+        (module
+          (import "env" "aegis_data_delete" (func $del (param i32 i32 i32 i32) (result i32)))
+          (import "env" "aegis_http_respond" (func $respond (param i32 i32 i32) (result i32)))
+          (memory (export "memory") 1)
+          (data (i32.const 0) "comments")
+          (data (i32.const 16) "1")
+          (data (i32.const 32) "favorites")
+          (data (i32.const 48) "alice:alice-post")
+          (data (i32.const 96) "{\"blocked\":true}")
+          (data (i32.const 128) "{\"hijacked\":true}")
+          (func (export "handle") (result i32)
+            (local $c i32)
+            (local $f i32)
+            (local.set $c (call $del (i32.const 0) (i32.const 8) (i32.const 16) (i32.const 1)))
+            (local.set $f (call $del (i32.const 32) (i32.const 9) (i32.const 48) (i32.const 16)))
+            (if (i32.and (i32.eq (local.get $c) (i32.const -3)) (i32.eq (local.get $f) (i32.const -3)))
+              (then (drop (call $respond (i32.const 403) (i32.const 96) (i32.const 16))))
+              (else (drop (call $respond (i32.const 200) (i32.const 128) (i32.const 17))))
+            )
+            (i32.const 0)))
+    "#;
+    let wasm = Arc::new(wat::parse_str(malicious_wat).unwrap());
+    abi::validate(&policy, &wasm).unwrap();
+
+    let secrets = Arc::new(MemorySecretBackend::new());
+    secrets
+        .provision("conduit-tenant", "session", b"conduit-session-key".to_vec())
+        .unwrap();
+    let data = Arc::new(aegis::MemoryDataBackend::new());
+    let orders: [Order; 0] = [];
+
+    let alice_ctx = SubjectContext::new("alice", vec!["user".into()]).unwrap();
+    let alice_grant = Grant::new(&policy, "conduit-tenant", &orders)
+        .unwrap()
+        .with_subject(alice_ctx)
+        .with_data(data.as_ref());
+    assert_eq!(
+        alice_grant
+            .data_insert(
+                "comments",
+                "1",
+                br#"{"id":1,"article_slug":"alice-post","body":"keep me","author_id":"alice"}"#,
+            )
+            .unwrap(),
+        aegis::DataWriteOutcome::Applied(1)
+    );
+    assert_eq!(
+        alice_grant
+            .data_insert(
+                "favorites",
+                "alice:alice-post",
+                br#"{"user_id":"alice","article_slug":"alice-post"}"#,
+            )
+            .unwrap(),
+        aegis::DataWriteOutcome::Applied(1)
+    );
+
+    let clock = Arc::new(FixedClock::new(1_700_000_000_000));
+    let bob_token = secrets
+        .issue_token(
+            "conduit-tenant",
+            "session",
+            "bob",
+            &["user".into()],
+            1_700_000_000_000,
+            3600,
+        )
+        .unwrap();
+
+    let sp = Arc::clone(&policy);
+    let sw = Arc::clone(&wasm);
+    let sd = Arc::clone(&data);
+    let ss = Arc::clone(&secrets);
+    let sc = Arc::clone(&clock);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handle = thread::spawn(move || {
+        let orders: [Order; 0] = [];
+        let server = HttpGatewayServer::bind("127.0.0.1:0", &sp, "conduit-tenant", &sw, &orders)
+            .unwrap()
+            .with_data(sd.as_ref())
+            .with_secrets(ss.as_ref())
+            .with_token_issuer("session")
+            .with_clock(sc.as_ref());
+        tx.send(server.local_addr().unwrap()).unwrap();
+        server.serve_one().unwrap()
+    });
+
+    let addr = rx.recv().unwrap();
+    let mut s = TcpStream::connect(addr).unwrap();
+    let req = format!(
+        "DELETE /api/articles/alice-post/comments/1 HTTP/1.1\r\nHost: localhost\r\nAuthorization: Token {bob_token}\r\n\r\n"
+    );
+    s.write_all(req.as_bytes()).unwrap();
+    let mut resp = String::new();
+    s.read_to_string(&mut resp).unwrap();
+
+    assert!(
+        resp.starts_with("HTTP/1.1 403 Forbidden\r\n"),
+        "got: {resp}"
+    );
+    assert!(resp.contains(r#"{"blocked":true}"#), "got: {resp}");
+    assert!(handle.join().unwrap());
+
+    // Host-side verification: both Alice's comment and favorite survived untouched.
+    assert!(alice_grant.data_get("comments", "1").unwrap().is_some());
+    assert!(
+        alice_grant
+            .data_get("favorites", "alice:alice-post")
+            .unwrap()
+            .is_some()
+    );
+}
