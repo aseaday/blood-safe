@@ -1,5 +1,6 @@
 use crate::Manifest;
 use crate::flow::Source as FlowSource;
+use crate::identity::{SessionContext, SessionVerifier};
 #[cfg(feature = "network")]
 use crate::network::{NetworkBackend, NetworkCallRecord};
 #[cfg(any(feature = "secrets", feature = "network"))]
@@ -34,6 +35,7 @@ pub struct Grant<'a> {
     pub(crate) policy: &'a Manifest,
     tenant: &'a str,
     orders: Source<'a>,
+    session: Option<(SessionContext, &'a dyn SessionVerifier)>,
     #[cfg(feature = "secrets")]
     secrets: Option<&'a dyn SecretBackend>,
     #[cfg(feature = "network")]
@@ -59,6 +61,22 @@ impl<'a> Grant<'a> {
         store: &'a dyn OrderStore,
     ) -> Result<Self> {
         Self::bind(policy, tenant, Source::Store(store))
+    }
+
+    /// Bind an authenticated session context with a monotonic epoch verifier.
+    /// Rejects immediately if the session tenant mismatches the grant tenant or epoch is invalid.
+    pub fn with_session(
+        mut self,
+        session: SessionContext,
+        verifier: &'a dyn SessionVerifier,
+    ) -> Result<Self> {
+        ensure!(
+            session.tenant() == self.tenant,
+            "session tenant does not match grant tenant"
+        );
+        verifier.verify(&session)?;
+        self.session = Some((session, verifier));
+        Ok(self)
     }
 
     #[cfg(feature = "secrets")]
@@ -87,6 +105,7 @@ impl<'a> Grant<'a> {
             policy,
             tenant,
             orders,
+            session: None,
             #[cfg(feature = "secrets")]
             secrets: None,
             #[cfg(feature = "network")]
@@ -129,6 +148,9 @@ impl<'a> Grant<'a> {
 
     pub fn time_left(&self) -> Result<Duration> {
         ensure!(!self.revoked.load(Ordering::Acquire), "grant revoked");
+        if let Some((ref session, verifier)) = self.session {
+            verifier.verify(session)?;
+        }
         self.deadline
             .checked_duration_since(Instant::now())
             .ok_or_else(|| anyhow::anyhow!("wall clock timeout"))

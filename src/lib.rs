@@ -1,12 +1,16 @@
 #[cfg(not(target_os = "hermit"))]
 mod isolation;
 #[cfg(not(target_os = "hermit"))]
+pub mod release;
+#[cfg(not(target_os = "hermit"))]
 pub mod worker;
 
 pub mod abi;
 pub mod delegation;
 pub mod flow;
 mod grant;
+pub mod hash;
+pub mod identity;
 #[cfg(feature = "storage")]
 pub mod migration;
 pub mod model;

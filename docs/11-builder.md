@@ -22,14 +22,17 @@ rustup toolchain install nightly-2026-12-26 --profile minimal --component rust-s
 
 | 输入判断 | 选择结果 |
 |---|---|
-| reads_orders 为真 | orders → aegis/orders |
-| kernel.allocation_stats 为真 | allocation-stats → hermit/alloc-stats |
-| kernel.tcp_loopback 为真 | tcp-loopback → hermit/tcp |
-| kernel.virtio_fs 为真 | virtio-fs → hermit/virtio-fs |
+| `reads_orders` 为真 | `orders` → `aegis/orders` |
+| `uses_secrets` 为真 | `secrets` → `aegis/secrets` |
+| `uses_network` 为真 | `network` → `aegis/network` |
+| `uses_storage` 为真 | `storage` → `aegis/storage` |
+| `kernel.allocation_stats` 为真 | `allocation-stats` → `hermit/alloc-stats` |
+| `kernel.tcp_loopback` 为真 | `tcp-loopback` → `hermit/tcp` |
+| `kernel.virtio_fs` 为真 | `virtio-fs` → `hermit/virtio-fs` |
 
 ## 产物、锁与复现
 
-每个变体在 target/hermit 下有独立目录。manifest.yaml 与 module.wasm 是输入快照，aegis.elf 为目标文件，plan.json 含应用名、特性和字节数。serial.log 由启动验证写入，表示最近一次启动输出。目标包共享的 release 目录可能是其他变体最后一次构建的结果，启动时使用变体目录的 ELF。
+每个变体在 `target/hermit` 下有独立目录。`manifest.yaml` 与 `module.wasm` 是输入快照，`aegis.elf` 为目标文件，`plan.json` 含应用名、特性和字节数，`release.json` 记录策略、模块、锁文件、内核提交与 ELF 的 SHA-256 摘要。`serial.log` 由启动验证写入，表示最近一次启动输出。
 
 ```sh
 target/debug/aegis-builder examples/orders.yaml target/orders.wasm target/hermit/orders
@@ -37,8 +40,6 @@ python3 scripts/hermit-boot.py orders
 python3 scripts/hermit-boot.py --benchmark 11
 ```
 
-最后一条需要所有六组产物。改变组件矩阵时，同步检查脚本的变体列表、Cargo 特性映射、入口断言、Python 验证器的独立预期、符号规则和文档。验证器不应从待测计划直接推导全部期望值。
+## 可核验发布记录与不可变切换
 
-## 发布设计，尚未实现
-
-应将策略、模块、工具链、依赖锁文件、内核提交、构建参数与 ELF 摘要绑定为一份可核验的发布记录。使用不可变版本目录，完成验收后切换当前部署指针。回滚时检查数据兼容与当下授权，避免恢复已撤销权限。当前的文件锁、提交检查和引导器摘要不能代替这条发布链。
+[`src/release.rs`](../src/release.rs) 与 [`aegis-builder`](../src/bin/aegis-builder.rs) 已实现 `release.json` 摘要绑定（`manifest_sha256`、`wasm_sha256`、`cargo_lock_sha256`、`hermit_kernel_rev`、`elf_sha256`）和不可变版本目录 [`ReleaseStore`](../src/release.rs)：支持完整性校验（`verify_bundle`）、拒绝覆盖已有发布版本、原子切换 `current` 指针与受控回滚（回滚仅切换镜像指针，绝不恢复已撤销的密钥或授权，见 [`tests/phase5_persistence_identity_release.rs`](../tests/phase5_persistence_identity_release.rs)）。外部非对称代码签名与组织审批流水线留待生产部署环境集成。

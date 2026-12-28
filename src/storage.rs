@@ -165,3 +165,196 @@ impl StorageBackend for MemoryStorageBackend {
             .unwrap_or_default()
     }
 }
+
+#[cfg(not(target_os = "hermit"))]
+mod sqlite_backend {
+    use super::{StorageBackend, StoredObject, validate_key};
+    use crate::flow::Source;
+    use anyhow::{Result, ensure};
+    use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+    use std::collections::BTreeSet;
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    /// Durable SQLite-backed tenant storage preserving object ownership, atomic quota
+    /// reservation, and provenance label sets across restarts.
+    pub struct SqliteStorageBackend {
+        path: PathBuf,
+        lock: Mutex<()>,
+    }
+
+    impl SqliteStorageBackend {
+        pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+            let path = path.as_ref().to_path_buf();
+            let conn = Self::connect(&path)?;
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS storage_objects (
+                    tenant TEXT NOT NULL,
+                    obj_key TEXT NOT NULL,
+                    payload BLOB NOT NULL,
+                    sources_json TEXT NOT NULL,
+                    version INTEGER NOT NULL,
+                    PRIMARY KEY (tenant, obj_key)
+                ) STRICT;",
+            )?;
+            Ok(Self {
+                path,
+                lock: Mutex::new(()),
+            })
+        }
+
+        fn connect(path: &Path) -> Result<Connection> {
+            let conn = Connection::open(path)?;
+            conn.pragma_update(None, "trusted_schema", "OFF")?;
+            conn.pragma_update(None, "synchronous", "FULL")?;
+            conn.busy_timeout(std::time::Duration::from_millis(200))?;
+            Ok(conn)
+        }
+    }
+
+    impl StorageBackend for SqliteStorageBackend {
+        fn get(&self, tenant: &str, key: &str) -> Result<Option<StoredObject>> {
+            validate_key(key)?;
+            let _guard = self.lock.lock().unwrap();
+            let conn = Self::connect(&self.path)?;
+            let row: Option<(Vec<u8>, String, i64)> = conn
+                .query_row(
+                    "SELECT payload, sources_json, version FROM storage_objects WHERE tenant = ?1 AND obj_key = ?2",
+                    params![tenant, key],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+            let Some((bytes, sources_json, version)) = row else {
+                return Ok(None);
+            };
+            let sources: BTreeSet<Source> = serde_json::from_str(&sources_json)?;
+            Ok(Some(StoredObject {
+                tenant: tenant.to_owned(),
+                key: key.to_owned(),
+                bytes,
+                sources,
+                version: u64::try_from(version)?,
+            }))
+        }
+
+        fn put(
+            &self,
+            tenant: &str,
+            key: &str,
+            bytes: Vec<u8>,
+            sources: BTreeSet<Source>,
+            max_tenant_bytes: usize,
+        ) -> Result<u64> {
+            ensure!(!tenant.trim().is_empty(), "missing tenant");
+            validate_key(key)?;
+            let _guard = self.lock.lock().unwrap();
+            let mut conn = Self::connect(&self.path)?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+            let current_total: i64 = tx.query_row(
+                "SELECT COALESCE(SUM(length(payload)), 0) FROM storage_objects WHERE tenant = ?1",
+                params![tenant],
+                |r| r.get(0),
+            )?;
+            let old_len: i64 = tx
+                .query_row(
+                    "SELECT length(payload) FROM storage_objects WHERE tenant = ?1 AND obj_key = ?2",
+                    params![tenant, key],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(0);
+            let next_ver: i64 = tx.query_row(
+                "SELECT COALESCE(MAX(version), 0) + 1 FROM storage_objects WHERE tenant = ?1",
+                params![tenant],
+                |r| r.get(0),
+            )?;
+
+            let projected = usize::try_from(current_total)?
+                .checked_sub(usize::try_from(old_len)?)
+                .and_then(|base| base.checked_add(bytes.len()))
+                .ok_or_else(|| anyhow::anyhow!("storage quota arithmetic overflow"))?;
+            ensure!(projected <= max_tenant_bytes, "storage quota exceeded");
+
+            let sources_json = serde_json::to_string(&sources)?;
+            tx.execute(
+                "INSERT INTO storage_objects (tenant, obj_key, payload, sources_json, version)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(tenant, obj_key) DO UPDATE SET
+                   payload = excluded.payload,
+                   sources_json = excluded.sources_json,
+                   version = excluded.version",
+                params![tenant, key, bytes, sources_json, next_ver],
+            )?;
+            tx.commit()?;
+            Ok(u64::try_from(next_ver)?)
+        }
+
+        fn delete(&self, tenant: &str, key: &str) -> Result<bool> {
+            validate_key(key)?;
+            let _guard = self.lock.lock().unwrap();
+            let conn = Self::connect(&self.path)?;
+            let changed = conn.execute(
+                "DELETE FROM storage_objects WHERE tenant = ?1 AND obj_key = ?2",
+                params![tenant, key],
+            )?;
+            Ok(changed > 0)
+        }
+
+        fn tenant_usage(&self, tenant: &str) -> usize {
+            let _guard = self.lock.lock().unwrap();
+            let Ok(conn) = Self::connect(&self.path) else {
+                return 0;
+            };
+            conn.query_row(
+                "SELECT COALESCE(SUM(length(payload)), 0) FROM storage_objects WHERE tenant = ?1",
+                params![tenant],
+                |r| r.get::<_, i64>(0),
+            )
+            .ok()
+            .and_then(|v| usize::try_from(v).ok())
+            .unwrap_or(0)
+        }
+
+        fn list_tenant(&self, tenant: &str) -> Vec<StoredObject> {
+            let _guard = self.lock.lock().unwrap();
+            let Ok(conn) = Self::connect(&self.path) else {
+                return Vec::new();
+            };
+            let Ok(mut stmt) = conn.prepare(
+                "SELECT obj_key, payload, sources_json, version FROM storage_objects WHERE tenant = ?1 ORDER BY obj_key",
+            ) else {
+                return Vec::new();
+            };
+            let Ok(rows) = stmt.query_map(params![tenant], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Vec<u8>>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            }) else {
+                return Vec::new();
+            };
+            let mut out = Vec::new();
+            for row in rows.flatten() {
+                if let (Ok(sources), Ok(version)) = (
+                    serde_json::from_str::<BTreeSet<Source>>(&row.2),
+                    u64::try_from(row.3),
+                ) {
+                    out.push(StoredObject {
+                        tenant: tenant.to_owned(),
+                        key: row.0,
+                        bytes: row.1,
+                        sources,
+                        version,
+                    });
+                }
+            }
+            out
+        }
+    }
+}
+
+#[cfg(not(target_os = "hermit"))]
+pub use sqlite_backend::SqliteStorageBackend;

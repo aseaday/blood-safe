@@ -10,7 +10,7 @@
 | I02 | 每次数据读取的租户等于可信 Grant 的租户 | [grant](../src/grant.rs)、[service](../src/service.rs) | [运行时](../tests/runtime.rs)、[演化测试](../tests/evolution.rs)、[服务](../tests/service.rs)。假设适配器正确执行约束 |
 | I03 | 对同一授权，进入数据源的尝试次数不超过 host_calls | Grant::read_order 的原子扣减 | 并发、未命中、start 与 query 共用预算、替换程序后重复调用。扣减后失败仍计费 |
 | I04 | 已观察到撤销或过期的操作不得再访问数据源或交付刚读取的值 | Grant::time_left、读前读后检查、broker | [撤销与替换](../tests/evolution.rs)、[CLI 超时](../tests/cli.rs)。在途并发语义见[能力模型](04-capability-model.md) |
-| I05 | 每个执行实例遵守配置的线性内存、表和 fuel 上限 | StoreLimits、Store::set_fuel | [内存和死循环测试](../tests/runtime.rs)。不涵盖整个宿主资源，表上限还需专门的边界用例 |
+| I05 | 每个执行实例遵守配置的线性内存、表和 fuel 上限 | StoreLimits、Store::set_fuel | [内存、表上限（4096）和死循环测试](../tests/runtime.rs)。不涵盖整个宿主资源 |
 | I06 | 原生服务只有在必要审计写入成功后才能交付成功结果 | [Audit、query、broker](../src/main.rs)、Database::log | [SQLite 失败测试](../tests/service.rs)。仅覆盖服务交付，不承诺每次故障都有日志 |
 | I07 | 选择内核组件不能隐式开放额外宿主导入 | Builder 中的 plan 函数、abi::imports | [特性测试](../src/bin/aegis-builder.rs)和[镜像验证](../scripts/hermit-boot.py)。仅针对目前的特性组合 |
 
@@ -24,7 +24,7 @@ I02 允许已授权租户看到自己的订单。若同一程序还能向第三�
 |---|---|---|---|
 | F01 | 原始密钥材料不得进入客体内存、业务响应或错误日志 | [`src/secret.rs`](../src/secret.rs)、[`tests/primitives.rs`](../tests/primitives.rs)、Hermit `commerce` 镜像 | 仅覆盖合成密钥与 HMAC-SHA256，外部 KMS 待后续接入 |
 | F02 | 任意受控外发都具备目的地授权和独立的信息流许可 | [`src/flow.rs`](../src/flow.rs)、[`src/network.rs`](../src/network.rs)、[`tests/flow.rs`](../tests/flow.rs)、[`tests/primitives.rs`](../tests/primitives.rs) | 仅覆盖内存传输替身，未覆盖侧信道与真实外联 |
-| F03 | 租户存储跨版本保持所有权、标签和额度 | [`src/storage.rs`](../src/storage.rs)、[`src/migration.rs`](../src/migration.rs)、[`tests/primitives.rs`](../tests/primitives.rs)、[`tests/delegation_and_migration.rs`](../tests/delegation_and_migration.rs) | 当前为内存存储后端，持久化落盘后端待扩展 |
+| F03 | 租户存储跨版本保持所有权、标签和额度 | [`src/storage.rs`](../src/storage.rs)（内存与 SQLite 持久后端）、[`src/migration.rs`](../src/migration.rs)、[`tests/phase5_persistence_identity_release.rs`](../tests/phase5_persistence_identity_release.rs) | Hermit 镜像内使用内存存储后端 |
 | F04 | 派生权限至多与父权限相同，预算不因复制增加，撤销向子树传播 | [`src/delegation.rs`](../src/delegation.rs)、[`tests/delegation_and_migration.rs`](../tests/delegation_and_migration.rs) | 仅可信 Rust API，不向 Wasm 暴露委托句柄 |
 
 每个新性质均附正例、拒绝例与可信观察点。有界穷举与差分验证见[验证计划](12-formal-verification.md)。
