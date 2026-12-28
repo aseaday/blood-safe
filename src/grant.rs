@@ -1,5 +1,8 @@
 use crate::Manifest;
+use crate::flow::Source as FlowSource;
 use anyhow::{Result, ensure};
+use std::collections::BTreeSet;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 pub struct Order {
@@ -25,6 +28,7 @@ pub struct Grant<'a> {
     deadline: Instant,
     revoked: AtomicBool,
     remaining: std::sync::atomic::AtomicU32,
+    sources: Mutex<BTreeSet<FlowSource>>,
 }
 
 impl<'a> Grant<'a> {
@@ -42,6 +46,8 @@ impl<'a> Grant<'a> {
 
     fn bind(policy: &'a Manifest, tenant: &'a str, orders: Source<'a>) -> Result<Self> {
         ensure!(!tenant.trim().is_empty(), "missing tenant");
+        let mut initial_sources = BTreeSet::new();
+        initial_sources.insert(FlowSource::PublicInput);
         Ok(Self {
             policy,
             tenant,
@@ -49,7 +55,22 @@ impl<'a> Grant<'a> {
             deadline: Instant::now() + policy.timeout(),
             revoked: AtomicBool::new(false),
             remaining: policy.compute.host_calls.into(),
+            sources: Mutex::new(initial_sources),
         })
+    }
+
+    pub fn tenant(&self) -> &str {
+        self.tenant
+    }
+
+    /// Snapshot of conservative provenance sources accumulated on this grant.
+    /// Replacing the guest module on the same grant never clears these labels.
+    pub fn sources(&self) -> BTreeSet<FlowSource> {
+        self.sources.lock().unwrap().clone()
+    }
+
+    pub(crate) fn record_source(&self, source: FlowSource) {
+        self.sources.lock().unwrap().insert(source);
     }
 
     pub fn revoke(&self) {
@@ -67,8 +88,14 @@ impl<'a> Grant<'a> {
         self.time_left()?;
         ensure!(self.policy.read_orders, "orders.read denied");
         self.remaining
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
             .map_err(|_| anyhow::anyhow!("host call budget exhausted"))?;
+        // Conservatively taint before hitting the backing store so misses and observable errors
+        // still mark the request as having accessed tenant order data.
+        self.record_source(FlowSource::TenantData {
+            tenant: self.tenant.to_owned(),
+            resource: "orders".into(),
+        });
         let value = match self.orders {
             Source::Demo(rows) => rows
                 .iter()

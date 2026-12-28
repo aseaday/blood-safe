@@ -4,6 +4,7 @@ mod isolation;
 pub mod worker;
 
 pub mod abi;
+pub mod flow;
 mod grant;
 mod policy;
 mod runtime;
