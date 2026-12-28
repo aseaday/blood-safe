@@ -14,11 +14,17 @@ use std::{
 };
 
 fn describe(policy: &Manifest) -> Value {
-    json!({"abi":abi::VERSION,"application":policy.application(),
-        "entry":{"name":abi::ENTRY,"signature":"(i32)->i64"},
-        "imports":abi::imports(policy).iter().map(|name|json!({
-            "module":abi::HOST,"name":name,"signature":"(i32)->i64","permission":"orders.read"
-        })).collect::<Vec<_>>()})
+    json!({
+        "abi": abi::version(policy),
+        "application": policy.application(),
+        "entry": {"name": abi::ENTRY, "signature": "(i32)->i64"},
+        "imports": abi::import_specs(policy).iter().map(|spec| json!({
+            "module": abi::HOST,
+            "name": spec.name,
+            "signature": spec.signature,
+            "permission": spec.permission
+        })).collect::<Vec<_>>()
+    })
 }
 
 fn generate(policy: &Manifest, out: &Path) -> Result<()> {
@@ -34,17 +40,53 @@ fn generate(policy: &Manifest, out: &Path) -> Result<()> {
     let mut sdk = format!("namespace {name}\n");
     let mut symbols = vec![abi::ENTRY];
     let mut imports = String::new();
-    for symbol in abi::imports(policy) {
-        match *symbol {
+    let specs = abi::import_specs(policy);
+    let mut storage_fns = Vec::new();
+    for spec in &specs {
+        match spec.name {
             #[cfg(feature = "orders")]
             abi::ORDER_CENTS => sdk.push_str(&format!(
-                "\nextern service Data {{\n    fn cents(id: i32) -> i64 = \"{symbol}\";\n}}\n"
+                "\nextern service Data {{\n    fn cents(id: i32) -> i64 = \"{}\";\n}}\n",
+                spec.name
             )),
-            _ => anyhow::bail!("unsupported SDK import {symbol}"),
+            #[cfg(feature = "secrets")]
+            abi::SECRET_MAC => sdk.push_str(&format!(
+                "\nextern service Secret {{\n    fn mac(op_ptr: i32, op_len: i32, msg_ptr: i32, msg_len: i32, out_ptr: i32, out_cap: i32) -> i32 = \"{}\";\n}}\n",
+                spec.name
+            )),
+            #[cfg(feature = "network")]
+            abi::NET_CALL => sdk.push_str(&format!(
+                "\nextern service Network {{\n    fn call(op_ptr: i32, op_len: i32, req_ptr: i32, req_len: i32, out_ptr: i32, out_cap: i32) -> i32 = \"{}\";\n}}\n",
+                spec.name
+            )),
+            #[cfg(feature = "storage")]
+            abi::STORAGE_GET => storage_fns.push(format!(
+                "    fn get(key_ptr: i32, key_len: i32, out_ptr: i32, out_cap: i32) -> i32 = \"{}\";",
+                spec.name
+            )),
+            #[cfg(feature = "storage")]
+            abi::STORAGE_PUT => storage_fns.push(format!(
+                "    fn put(key_ptr: i32, key_len: i32, val_ptr: i32, val_len: i32) -> i32 = \"{}\";",
+                spec.name
+            )),
+            #[cfg(feature = "storage")]
+            abi::STORAGE_DELETE => storage_fns.push(format!(
+                "    fn delete(key_ptr: i32, key_len: i32) -> i32 = \"{}\";",
+                spec.name
+            )),
+            _ => anyhow::bail!("unsupported SDK import {}", spec.name),
         }
-        imports.push_str(symbol);
+        imports.push_str(spec.name);
         imports.push('\n');
-        symbols.push(symbol);
+        symbols.push(spec.name);
+    }
+    if !storage_fns.is_empty() {
+        sdk.push_str("\nextern service Storage {\n");
+        for line in storage_fns {
+            sdk.push_str(&line);
+            sdk.push('\n');
+        }
+        sdk.push_str("}\n");
     }
     let package = format!(
         "Package {{\n    name: \"{name}\"\n    version: \"0.1.0\"\n    ffi: Ffi {{\n        symbols: {symbols:?}\n    }}\n}}\n"
@@ -88,6 +130,7 @@ fn main() -> ExitCode {
             let code = match error.downcast_ref::<Rejection>() {
                 Some(Rejection::Entry) => "invalid_entry",
                 Some(Rejection::Constructor) => "invalid_constructor",
+                Some(Rejection::Memory) => "missing_memory",
                 Some(Rejection::Import { .. }) => "denied_import",
                 Some(Rejection::Signature { .. }) => "invalid_signature",
                 None => "invalid_input",

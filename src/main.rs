@@ -5,13 +5,13 @@ use serde_json::json;
 use std::{
     env,
     fs::File,
-    io::{self, Read, Write},
+    io::{self, Write},
     process::{Child, Command, Stdio},
     sync::mpsc::{RecvTimeoutError, sync_channel},
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use aegis::worker::{DONE, FAILED, READ, bounded, worker};
+use aegis::worker::{WorkerMsg, bounded, read_worker_msg, worker, write_bytes_reply};
 
 struct Audit<'a> {
     app: &'a str,
@@ -40,22 +40,20 @@ fn broker(child: &mut Child, grant: &Grant<'_>, audit: &Audit<'_>) -> Result<i64
     let (tx, rx) = sync_channel(1);
     // Never block the deadline monitor on an incomplete worker frame.
     std::thread::Builder::new().spawn(move || {
-        let mut frame = [0; 9];
-        while output.read_exact(&mut frame).is_ok() {
-            if tx.send(frame).is_err() {
+        while let Ok(Some(msg)) = read_worker_msg(&mut output) {
+            if tx.send(msg).is_err() {
                 break;
             }
         }
     })?;
     loop {
-        let frame = match rx.recv_timeout(grant.time_left()?) {
-            Ok(frame) => frame,
+        let msg = match rx.recv_timeout(grant.time_left()?) {
+            Ok(msg) => msg,
             Err(RecvTimeoutError::Timeout) => bail!("wall clock timeout"),
             Err(RecvTimeoutError::Disconnected) => bail!("worker exited without result"),
         };
-        let value = i64::from_le_bytes(frame[1..].try_into()?);
-        match frame[0] {
-            READ => {
+        match msg {
+            WorkerMsg::Read(value) => {
                 let result = grant.read_order(value.try_into()?);
                 audit.log(
                     "orders.read",
@@ -65,10 +63,60 @@ fn broker(child: &mut Child, grant: &Grant<'_>, audit: &Audit<'_>) -> Result<i64
                 grant.time_left()?;
                 input.write_all(&cents.to_le_bytes())?;
             }
-            FAILED if value == 1 => bail!("cannot load module or file too large"),
-            FAILED if value == 3 => bail!("worker isolation unavailable"),
-            FAILED => bail!("module rejected or execution trapped"),
-            DONE => loop {
+            WorkerMsg::SecretMac { op, msg } => {
+                let result = grant.secret_mac(&op, &msg);
+                audit.log(
+                    "secrets.mac",
+                    if result.is_ok() { "allowed" } else { "denied" },
+                )?;
+                let tag = result?;
+                grant.time_left()?;
+                write_bytes_reply(&mut input, Some(&tag))?;
+            }
+            WorkerMsg::NetCall { op, req } => {
+                let result = grant.network_call(&op, &req);
+                audit.log(
+                    "network.call",
+                    if result.is_ok() { "allowed" } else { "denied" },
+                )?;
+                let resp = result?;
+                grant.time_left()?;
+                write_bytes_reply(&mut input, Some(&resp))?;
+            }
+            WorkerMsg::StorageGet { key } => {
+                let result = grant.storage_get(&key);
+                audit.log(
+                    "storage.read",
+                    if result.is_ok() { "allowed" } else { "denied" },
+                )?;
+                let data = result?;
+                grant.time_left()?;
+                write_bytes_reply(&mut input, data.as_deref())?;
+            }
+            WorkerMsg::StoragePut { key, val } => {
+                let result = grant.storage_put(&key, &val);
+                audit.log(
+                    "storage.write",
+                    if result.is_ok() { "allowed" } else { "denied" },
+                )?;
+                let version = result?;
+                grant.time_left()?;
+                input.write_all(&version.to_le_bytes())?;
+            }
+            WorkerMsg::StorageDelete { key } => {
+                let result = grant.storage_delete(&key);
+                audit.log(
+                    "storage.delete",
+                    if result.is_ok() { "allowed" } else { "denied" },
+                )?;
+                let removed = result?;
+                grant.time_left()?;
+                input.write_all(&[u8::from(removed)])?;
+            }
+            WorkerMsg::Failed(1) => bail!("cannot load module or file too large"),
+            WorkerMsg::Failed(3) => bail!("worker isolation unavailable"),
+            WorkerMsg::Failed(_) => bail!("module rejected or execution trapped"),
+            WorkerMsg::Done(value) => loop {
                 let left = grant.time_left()?;
                 if let Some(status) = child.try_wait()? {
                     ensure!(status.success(), "worker failed");
@@ -76,7 +124,6 @@ fn broker(child: &mut Child, grant: &Grant<'_>, audit: &Audit<'_>) -> Result<i64
                 }
                 std::thread::sleep(left.min(std::time::Duration::from_millis(1)));
             },
-            _ => bail!("invalid worker message"),
         }
     }
 }
