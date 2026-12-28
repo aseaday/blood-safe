@@ -268,5 +268,27 @@
 - **未运行项与限制**：未在 QEMU 重跑 Hermit 镜像矩阵（Hermit Builder 已对全部未实现扩展显式拒绝，且保留 `orders`/`compute`/`commerce` Hermit 构建基线）。
 - **下一轮（Iteration 14）最小任务**：正式启动 **Target 3（`03-erp-inventory-invoice` — `inventree/InvenTree` + `crater-invoice-inc/crater`）** 的 **`S3-01`** — 通过 `gh api` 拉取 `inventree/InvenTree`（库存/零件/库位/采购与销售单）与 `crater-invoice-inc/crater`（发票/税率/分期付款）真实上游 API 规范快照至 `evolution-loop/targets/03-erp-inventory-invoice/upstream/`，梳理并冻结 ERP 黑盒 Hurl 契约套件（覆盖库存加减转移、并发不超卖、审批流 RBAC、发票全生命周期与财务防篡改审计、文档导出与支付 Webhook），并细化 **`GAP-008`（跨多记录/多集合原子事务 Data 原语）** 的精确契约。
 
+## Iteration 14 — 完成 `S3-01`：拉取 `InvenTree` + `Crater` 上游 ERP 规范快照、冻结 4 套 43 步黑盒契约并细化 `GAP-008`（2026-12-28）
+
+- **目标**：锁定 Target 3（`inventree/InvenTree` + `crater-invoice-inc/crater`）真实上游 API 规范与状态码快照，冻结覆盖库存流水/审批订单/发票付款审计/文档导出与税务 Webhook 的 4 套黑盒 Hurl 契约套件，并精确定义驱动 Aegis 原语演进的最后一个核心缺口 `GAP-008`。
+- **核心改动**：
+  - **上游规范快照**：通过 `gh api` 拉取 7 份核心上游文件至 `evolution-loop/targets/03-erp-inventory-invoice/upstream/`，锁定双仓库提交于 `UPSTREAM_SHAS`：
+    - `inventree/InvenTree`（`8e5005a7b0c3df83242c952f41f506e91ba2c0e5`）：`stock/status_codes.py`、`stock/api.py`、`order/status_codes.py`、`order/api.py`。
+    - `crater-invoice-inc/crater`（`05d5ce26fdd8d9466009163444e944259bc0cc2a`）：`routes/api.php`、`models/Invoice.php`、`models/Payment.php`。
+  - **冻结黑盒契约套件与映射文档**：
+    - `evolution-loop/targets/03-erp-inventory-invoice/README.md`
+    - `evolution-loop/targets/03-erp-inventory-invoice/conformance/01_inventory_stock_ledger.hurl`（`S3-02`/`S3-03`，11 步：零件/库位/库存加减/超卖 409/原子跨库转移/盘点/不可篡改 `stock_ledger`）
+    - `evolution-loop/targets/03-erp-inventory-invoice/conformance/02_orders_approval_rbac.hurl`（`S3-04`，14 步：SO/PO 审批 RBAC `403`/未批拒发 `409`/审批后原子扣减与入库）
+    - `evolution-loop/targets/03-erp-inventory-invoice/conformance/03_invoicing_payments_audit.hurl`（`S3-05`，12 步：Crater 整数分发票与税额/草稿拒付 `409`/超付 `422`/分期结清/已付拒作废 `409`/未付作废/只追加 `financial_audit`）
+    - `evolution-loop/targets/03-erp-inventory-invoice/conformance/04_invoice_export_and_tax_webhook.hurl`（`S3-06`，6 步：>4 KiB 发票文档 Storage 导出与 `write_roles` 门禁 + 宿主降级剥离 `internal_bank_ref` 外发 `tax_webhook`）
+  - **原语缺口细化**：更新 `evolution-loop/gap-log.md` 中 `GAP-008` 为声明式有界批次原子事务原语 `aegis_data_tx(ops_ptr, ops_len) -> i32`（`capabilities.data.transactions: true`、`max_tx_ops: 1..=16`、单次 `BEGIN IMMEDIATE` / 内存快照提交、任一步 CAS/唯一/所有权/角色失败即整体回滚、绝不跨 Wasm 持锁或开放任意 SQL）。
+- **受影响的信任边界与不变量**：本轮未修改可信底座 Rust 源码，保持 `I01–I07`、`F01–F04`、Target 1（13/13）及 Target 2（4/4）零退化。
+- **验证命令与结果**：
+  - 4 份 ERP `.hurl` 契约经 `hurl_runner.parse_hurl` 全部解析通过（11 + 14 + 12 + 6 = 43 步）。
+  - `./evolution-loop/scripts/loop-check.sh`：**ALL CHECKS PASSED**（全量 Rust 测试、`clippy -D warnings`、`cargo fmt`、Hermit fmt、`orders`/`compute`/`commerce`、Target 1 13/13 Hurl、Target 2 4/4 Hurl 全部通过）。
+- **未运行项与限制**：Target 3 业务与 `GAP-008` 原语尚未实现（下一轮起攻克 `GAP-008` / `S3-02`）。
+- **下一轮（Iteration 15）最小任务**：攻克 **`GAP-008` + `S3-02`（ADR 0014：声明式有界多记录原子事务原语 `aegis_data_tx`）** — 在 `src/policy.rs`、`src/data.rs`（`MemoryDataBackend` 与 `SqliteDataBackend` 单事务原子执行/全量回滚）、`src/grant.rs`、`src/abi.rs`、`src/runtime.rs`、`src/lib.rs`、`src/bin/aegis-sdk.rs`、`src/bin/aegis-builder.rs`（Hermit 显式拒绝）及 `docs/` 完整落地 `aegis_data_tx`，并在 `tests/data_transactions.rs` 补齐允许路径（跨集合原子写入）、拒绝路径（CAS 冲突/唯一冲突/超批大小整批回滚 0 残留）、并发多线程库存扣减不超卖验证，以及**恶意 Wasm 替换路径**（试图在事务内篡改只追加 `stock_ledger`/`financial_audit` 或跨角色写受限集合 → 整批拒绝 0 写入）。
+
+
 
 
