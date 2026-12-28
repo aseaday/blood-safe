@@ -76,6 +76,40 @@ pub fn handle() -> i32 needs { Http, Data, Identity, Clock, Secret } {
         }
     }
 
+    if eq_prefix(method_buf, mlen, b"POST") && eq_prefix(path_buf, plen, b"/api/order/so") {
+        let body: [u8; 8192] = [0; 8192]
+        let blen = Http.body(mut body)
+        let blen_u: u64 = if blen > 0 { blen.to_u64() } else { 0 }
+        return handle_create_so(body, blen_u)
+    }
+
+    if eq_prefix(method_buf, mlen, b"POST") && eq_prefix(path_buf, plen, b"/api/order/po") {
+        let body: [u8; 8192] = [0; 8192]
+        let blen = Http.body(mut body)
+        let blen_u: u64 = if blen > 0 { blen.to_u64() } else { 0 }
+        return handle_create_po(body, blen_u)
+    }
+
+    if eq_prefix(method_buf, mlen, b"POST") {
+        let id_buf: [u8; 128] = [0; 128]
+        let ilen = extract_path_param(path_buf, plen, b"/api/order/so/", b"/approve", mut id_buf)
+        if ilen > 0 {
+            return handle_approve_so(id_buf, ilen.to_u64())
+        }
+        let ilen2 = extract_path_param(path_buf, plen, b"/api/order/so/", b"/ship", mut id_buf)
+        if ilen2 > 0 {
+            return handle_ship_so(id_buf, ilen2.to_u64())
+        }
+        let ilen3 = extract_path_param(path_buf, plen, b"/api/order/po/", b"/issue", mut id_buf)
+        if ilen3 > 0 {
+            return handle_issue_po(id_buf, ilen3.to_u64())
+        }
+        let ilen4 = extract_path_param(path_buf, plen, b"/api/order/po/", b"/receive", mut id_buf)
+        if ilen4 > 0 {
+            return handle_receive_po(id_buf, ilen4.to_u64())
+        }
+    }
+
     let _ = Http.respond(404, b"{\"errors\":{\"resource\":[\"not found\"]}}")
     0
 }

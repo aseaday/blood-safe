@@ -1,6 +1,6 @@
 namespace erp_core
 
-fn build_stock_doc(
+pub fn build_stock_doc(
     mut dst: [u8],
     id: [u8],
     ilen: u64,
@@ -24,7 +24,7 @@ fn build_stock_doc(
     append_lit(mut dst, pos, b"}")
 }
 
-fn build_ledger_doc(
+pub fn build_ledger_doc(
     mut dst: [u8],
     lid: [u8],
     lilen: u64,

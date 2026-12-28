@@ -46,6 +46,30 @@ capabilities:
         path: "/api/stock/track"
         auth: required
         required_roles: [clerk, approver, admin]
+      - method: POST
+        path: "/api/order/so"
+        auth: required
+        required_roles: [clerk, approver, admin]
+      - method: POST
+        path: "/api/order/so/{id}/approve"
+        auth: required
+        required_roles: [approver, admin]
+      - method: POST
+        path: "/api/order/so/{id}/ship"
+        auth: required
+        required_roles: [clerk, approver, admin]
+      - method: POST
+        path: "/api/order/po"
+        auth: required
+        required_roles: [clerk, approver, admin]
+      - method: POST
+        path: "/api/order/po/{id}/issue"
+        auth: required
+        required_roles: [approver, admin]
+      - method: POST
+        path: "/api/order/po/{id}/receive"
+        auth: required
+        required_roles: [clerk, approver, admin]
     max_request_bytes: 32768
     max_response_bytes: 32768
   data:
@@ -73,6 +97,18 @@ capabilities:
         operations: [get, insert, query]
         allowed_roles: [clerk, approver, admin]
         filter_fields: [item, code]
+      - name: sales_orders
+        operations: [get, insert, update, query]
+        allowed_roles: [clerk, approver, admin]
+        filter_fields: [status, stock_item]
+      - name: purchase_orders
+        operations: [get, insert, update, query]
+        allowed_roles: [clerk, approver, admin]
+        filter_fields: [status, stock_item]
+      - name: order_approvals
+        operations: [get, insert, query]
+        allowed_roles: [approver, admin]
+        filter_fields: [order_type, order_id]
   identity:
     read: [subject, roles]
   clock:

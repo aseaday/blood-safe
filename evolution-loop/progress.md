@@ -333,3 +333,22 @@
 
 
 
+## Iteration 17 — 完成 `S3-04`：纯 Blood InvenTree 采购/销售单 RBAC 审批流与原子库存联动（2026-12-28）
+
+- **目标**：在不扩大可信原语边界的前提下，复用 `GAP-002`（`Identity.subject`）、`GAP-009`（宿主 HTTP/Data RBAC）与 `GAP-008`（`Data.tx` + `if_match`）完成 Target 3 切片 `S3-04`（`02_orders_approval_rbac.hurl`，14 步），并补充针对 `erp_core` 真实清单的允许/拒绝/恶意 Wasm 替换宿主侧安全测试。
+- **核心改动**：
+  - **清单与 SDK 校验**：
+    - `evolution-loop/targets/03-erp-inventory-invoice/app/manifest.yaml`：增量声明 6 条订单路由（`/api/order/so/{id}/approve` 与 `/api/order/po/{id}/issue` 宿主强制 `required_roles: [approver, admin]`）及 3 个集合：`sales_orders`、`purchase_orders` 与只追加且仅限审批角色的 `order_approvals`（`operations: [get, insert, query]`，`allowed_roles: [approver, admin]`）；经 `aegis-sdk generate` 比对确认生成绑定 `aegis.blood` / `package.blood` 零差异。
+  - **纯 Blood 订单审批与原子库存联动**：
+    - `evolution-loop/targets/03-erp-inventory-invoice/app/orders.blood`：实现 `handle_create_so` / `handle_approve_so` / `handle_ship_so` 与 `handle_create_po` / `handle_issue_po` / `handle_receive_po` 及 Blood 单测；审批时通过 2-op `Data.tx` 原子更新订单状态（`if_match: {"status": 10}`）并写入不可篡改 `order_approvals`（记录宿主 `Identity.subject()`）；未审批发货返回 `409`；发货/收货通过 3-op `Data.tx` 原子联动订单状态、库存数量（`if_match: {"quantity": cur_qty}`）与 `stock_ledger`（`code=41`/`40`）。
+    - `evolution-loop/targets/03-erp-inventory-invoice/app/inventory.blood` & `lib.blood`：导出 `build_stock_doc`/`build_ledger_doc` 复用并接入 6 条 PO/SO 路由。
+  - **宿主侧安全测试（允许 + 拒绝 + 恶意 Wasm 替换）**：
+    - `tests/data_transactions.rs` 新增 `erp_order_approval_rbac_allow_deny_and_malicious_wasm_replacement`（全套件 5/5）：直接加载 `erp_core/manifest.yaml`，在宿主观测验证——`clerk` 访问 `/approve`/`/issue` 在启动 Wasm 前被拒绝且 0 后端访问；`approver` 合法审批原子写入 `sales_orders` 与 `order_approvals`；恶意 `clerk` Wasm 在允许路由 `/api/order/so` 试图通过 `Data.tx` 伪造 `order_approvals` 被宿主 Data RBAC 整批拒收（0 写入）；恶意 `approver` Wasm 试图篡改只追加 `order_approvals` 被拒收（0 写入、原记录未变）。
+  - **契约回归接入**：
+    - `evolution-loop/targets/03-erp-inventory-invoice/run-conformance.sh`：接入 `02_orders_approval_rbac.hurl`（与 `01_inventory_stock_ledger.hurl` 串联）。
+- **受影响的信任边界与不变量**：本轮未修改可信底座 `src/`，全量保持 `I01–I07` 与 `F01–F04`；订单审批权与审批记录防伪/防篡改均由宿主 HTTP `required_roles` 与只追加 `order_approvals.allowed_roles` 双重硬保障。
+- **验证命令与结果**：
+  - `cargo fmt && cargo test --locked --test data_transactions`：5/5 通过。
+  - `./evolution-loop/scripts/loop-check.sh`：**ALL CHECKS PASSED**（`cargo fmt --check`、`clippy -D warnings`、全量 `cargo test --locked`、Hermit fmt、`orders`/`compute`/`commerce` 回归、Target 1 13/13 Hurl / 157 请求、Target 2 4/4 Hurl / 21 请求、Target 3 `erp_core` 3/3 Blood 单测 + `01_inventory_stock_ledger.hurl` 11/11 + `02_orders_approval_rbac.hurl` 14/14 全部通过）。
+- **未运行项与限制**：未在 QEMU 重跑 Hermit 镜像矩阵（本轮未触碰可信内核与 Builder 逻辑）；Target 3 剩余 2 个业务切片（`S3-05`、`S3-06`）。
+- **下一轮（Iteration 18）最小任务**：攻克 Target 3 **`S3-05`（Crater 整数分发票、税率、分期付款、作废与只追加财务审计）** — 在 `erp_core` 清单增量声明 `invoices`、`payments`（只追加）与 `financial_audit`（只追加）集合（均限定 `allowed_roles: [accountant, admin]`）及 `/api/v1/invoices`、`/send`、`/void`、`/api/v1/payments`、`/api/v1/audit` 路由（`required_roles: [accountant, admin]`），新增纯 Blood `invoicing.blood` 实现整数分税额计算（`tax_cents = subtotal_cents * tax_rate_bps / 10000`）与 `Data.tx` 原子付款/作废 + 审计入账，补充宿主侧角色隔离/审计防篡改测试，接入并跑通 `03_invoicing_payments_audit.hurl`（12 步）！

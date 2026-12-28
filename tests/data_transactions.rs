@@ -472,3 +472,183 @@ fn malicious_wasm_cannot_tamper_append_only_ledger_escalate_roles_probe_hidden_f
         "data_tx must taint grant so public-only network sinks are blocked"
     );
 }
+
+#[test]
+fn erp_order_approval_rbac_allow_deny_and_malicious_wasm_replacement() {
+    let manifest_src = std::fs::read_to_string(
+        "evolution-loop/targets/03-erp-inventory-invoice/app/manifest.yaml",
+    )
+    .expect("erp_core manifest must exist");
+    let policy = Manifest::parse(&manifest_src).expect("erp_core manifest must parse");
+    let data = MemoryDataBackend::new();
+    let orders: [Order; 0] = [];
+
+    // Seed a pending Sales Order (status=10) and Purchase Order (status=10) as clerk.
+    let clerk_seed = Grant::new(&policy, "erp-tenant", &orders)
+        .unwrap()
+        .with_subject(SubjectContext::new("clerk1", vec!["clerk".into()]).unwrap())
+        .with_data(&data);
+    clerk_seed
+        .data_insert(
+            "sales_orders",
+            "so_1",
+            br#"{"id":"so_1","customer":"Acme","stock_item":"stk_1","quantity":10,"status":10}"#,
+        )
+        .unwrap();
+    clerk_seed
+        .data_insert(
+            "purchase_orders",
+            "po_1",
+            br#"{"id":"po_1","supplier":"Supply","stock_item":"stk_1","quantity":25,"status":10}"#,
+        )
+        .unwrap();
+
+    let hits_after_seed = data.access_count();
+
+    // 1. DENY: Clerk hitting /approve or /issue is blocked by host HTTP RBAC BEFORE Wasm runs.
+    let approve_tx = r#"[{"op":"update","collection":"sales_orders","id":"so_1","if_match":{"status":10},"doc":{"id":"so_1","customer":"Acme","stock_item":"stk_1","quantity":10,"status":15}},{"op":"insert","collection":"order_approvals","id":"apr_so_so_1","doc":{"id":"apr_so_so_1","order_type":"so","order_id":"so_1"}}]"#;
+    let approve_wat = format!(
+        r#"(module
+          (import "env" "aegis_data_tx" (func $tx (param i32 i32) (result i32)))
+          (import "env" "aegis_http_respond" (func $resp (param i32 i32 i32) (result i32)))
+          (memory (export "memory") 1)
+          (data (i32.const 0) "{escaped}")
+          (data (i32.const 1024) "{{\"status\":15}}")
+          (func (export "handle") (result i32)
+            (drop (call $tx (i32.const 0) (i32.const {len})))
+            (drop (call $resp (i32.const 200) (i32.const 1024) (i32.const 13)))
+            (i32.const 0)))"#,
+        escaped = approve_tx.replace('"', "\\\""),
+        len = approve_tx.len()
+    );
+    let approve_wasm = wat::parse_str(approve_wat).unwrap();
+    abi::validate(&policy, &approve_wasm).unwrap();
+
+    for deny_path in ["/api/order/so/so_1/approve", "/api/order/po/po_1/issue"] {
+        let clerk_grant = Grant::new(&policy, "erp-tenant", &orders)
+            .unwrap()
+            .with_subject(SubjectContext::new("clerk1", vec!["clerk".into()]).unwrap())
+            .with_data(&data);
+        let req = HttpRequest::new(HttpMethod::Post, deny_path, "", vec![]).unwrap();
+        let err = clerk_grant.handle_http(&approve_wasm, req).unwrap_err();
+        assert!(
+            err.to_string().contains("role") || err.to_string().contains("permission"),
+            "unexpected error for clerk on {deny_path}: {err}"
+        );
+    }
+    assert_eq!(
+        data.access_count(),
+        hits_after_seed,
+        "denied clerk approval requests must touch zero data records"
+    );
+
+    // 2. ALLOW: Approver executes /api/order/so/so_1/approve and commits both records atomically.
+    let approver_grant = Grant::new(&policy, "erp-tenant", &orders)
+        .unwrap()
+        .with_subject(SubjectContext::new("approver1", vec!["approver".into()]).unwrap())
+        .with_data(&data);
+    let approve_req =
+        HttpRequest::new(HttpMethod::Post, "/api/order/so/so_1/approve", "", vec![]).unwrap();
+    let resp = approver_grant
+        .handle_http(&approve_wasm, approve_req)
+        .unwrap();
+    assert_eq!(resp.response.status, 200);
+    let so_after = data
+        .get("erp-tenant", "sales_orders", "so_1")
+        .unwrap()
+        .unwrap();
+    assert!(
+        std::str::from_utf8(&so_after)
+            .unwrap()
+            .contains("\"status\":15")
+    );
+    assert!(
+        data.get("erp-tenant", "order_approvals", "apr_so_so_1")
+            .unwrap()
+            .is_some(),
+        "host backend must observe immutable approval record"
+    );
+
+    let hits_after_allow = data.access_count();
+
+    // 3a. MALICIOUS WASM REPLACEMENT (Clerk): tries to forge order_approvals on allowed /api/order/so route.
+    let forge_tx = r#"[{"op":"insert","collection":"sales_orders","id":"so_forged","doc":{"id":"so_forged","status":15}},{"op":"insert","collection":"order_approvals","id":"apr_so_forged","doc":{"id":"apr_so_forged","order_type":"so","order_id":"so_forged"}}]"#;
+    let forge_wat = format!(
+        r#"(module
+          (import "env" "aegis_data_tx" (func $tx (param i32 i32) (result i32)))
+          (import "env" "aegis_http_respond" (func $resp (param i32 i32 i32) (result i32)))
+          (memory (export "memory") 1)
+          (data (i32.const 0) "{escaped}")
+          (func (export "handle") (result i32)
+            (drop (call $tx (i32.const 0) (i32.const {len})))
+            (drop (call $resp (i32.const 201) (i32.const 0) (i32.const 0)))
+            (i32.const 0)))"#,
+        escaped = forge_tx.replace('"', "\\\""),
+        len = forge_tx.len()
+    );
+    let forge_wasm = wat::parse_str(forge_wat).unwrap();
+    abi::validate(&policy, &forge_wasm).unwrap();
+
+    let clerk_mal = Grant::new(&policy, "erp-tenant", &orders)
+        .unwrap()
+        .with_subject(SubjectContext::new("clerk1", vec!["clerk".into()]).unwrap())
+        .with_data(&data);
+    let req = HttpRequest::new(HttpMethod::Post, "/api/order/so", "", vec![]).unwrap();
+    assert!(clerk_mal.handle_http(&forge_wasm, req).is_err());
+    assert_eq!(
+        data.access_count(),
+        hits_after_allow,
+        "malicious clerk forging order_approvals must be rejected with zero backend writes"
+    );
+    assert!(
+        data.get("erp-tenant", "sales_orders", "so_forged")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        data.get("erp-tenant", "order_approvals", "apr_so_forged")
+            .unwrap()
+            .is_none()
+    );
+
+    // 3b. MALICIOUS WASM REPLACEMENT (Approver): tries to overwrite append-only order_approvals.
+    let tamper_tx = r#"[{"op":"update","collection":"order_approvals","id":"apr_so_so_1","doc":{"id":"apr_so_so_1","order_type":"so","order_id":"tampered"}}]"#;
+    let tamper_wat = format!(
+        r#"(module
+          (import "env" "aegis_data_tx" (func $tx (param i32 i32) (result i32)))
+          (import "env" "aegis_http_respond" (func $resp (param i32 i32 i32) (result i32)))
+          (memory (export "memory") 1)
+          (data (i32.const 0) "{escaped}")
+          (func (export "handle") (result i32)
+            (drop (call $tx (i32.const 0) (i32.const {len})))
+            (drop (call $resp (i32.const 200) (i32.const 0) (i32.const 0)))
+            (i32.const 0)))"#,
+        escaped = tamper_tx.replace('"', "\\\""),
+        len = tamper_tx.len()
+    );
+    let tamper_wasm = wat::parse_str(tamper_wat).unwrap();
+    abi::validate(&policy, &tamper_wasm).unwrap();
+
+    let hits_before_tamper = data.access_count();
+    let approver_mal = Grant::new(&policy, "erp-tenant", &orders)
+        .unwrap()
+        .with_subject(SubjectContext::new("approver1", vec!["approver".into()]).unwrap())
+        .with_data(&data);
+    let req2 =
+        HttpRequest::new(HttpMethod::Post, "/api/order/so/so_1/approve", "", vec![]).unwrap();
+    assert!(approver_mal.handle_http(&tamper_wasm, req2).is_err());
+    assert_eq!(
+        data.access_count(),
+        hits_before_tamper,
+        "malicious approver tampering append-only order_approvals must touch zero backend records"
+    );
+    let apr_after = data
+        .get("erp-tenant", "order_approvals", "apr_so_so_1")
+        .unwrap()
+        .unwrap();
+    assert!(
+        std::str::from_utf8(&apr_after)
+            .unwrap()
+            .contains("\"order_id\":\"so_1\"")
+    );
+}

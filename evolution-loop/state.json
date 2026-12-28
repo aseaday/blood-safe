@@ -2,7 +2,7 @@
   "version": 1,
   "branch": "iter/oss-driven-primitives",
   "status": "running",
-  "iteration": 16,
+  "iteration": 17,
   "consecutive_failures": 0,
   "active_target": "03-erp-inventory-invoice",
   "trigger_tag": "blood-safe-oss-primitive-loop",
@@ -147,7 +147,7 @@
         {
           "id": "S3-04",
           "title": "Purchase & Sales Order workflow with role-based approval delegation",
-          "status": "pending",
+          "status": "passed",
           "gaps": ["GAP-002", "GAP-008"],
           "acceptance": "Approval boundaries enforced by host delegation/roles; unapproved orders cannot ship or post."
         },
