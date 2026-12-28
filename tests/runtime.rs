@@ -162,3 +162,22 @@ fn isolated_manifest_cannot_run_in_process() {
     let err = execute(&policy, GUEST, "a", 1).unwrap_err();
     assert!(err.to_string().contains("requires a worker"));
 }
+
+#[test]
+fn table_limits() {
+    let at_limit = r#"(module
+        (table 4096 funcref)
+        (func (export "query") (param i32) (result i64) i64.const 7))"#;
+    assert_eq!(execute(POLICY, at_limit, "a", 1).unwrap(), 7);
+
+    let over_limit = r#"(module
+        (table 4097 funcref)
+        (func (export "query") (param i32) (result i64) i64.const 7))"#;
+    assert!(execute(POLICY, over_limit, "a", 1).is_err());
+
+    let two_tables = r#"(module
+        (table 1 funcref)
+        (table 1 funcref)
+        (func (export "query") (param i32) (result i64) i64.const 7))"#;
+    assert!(execute(POLICY, two_tables, "a", 1).is_err());
+}

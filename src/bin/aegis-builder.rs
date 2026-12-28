@@ -64,8 +64,8 @@ fn main() -> Result<()> {
     fs::create_dir_all(&staging)?;
     let snapshot = staging.join("manifest.yaml");
     let guest = staging.join("module.wasm");
-    fs::write(&snapshot, yaml)?;
-    fs::write(&guest, wasm)?;
+    fs::write(&snapshot, &yaml)?;
+    fs::write(&guest, &wasm)?;
     let mut cargo = Command::new("rustup");
     cargo
         .current_dir(&package)
@@ -99,7 +99,40 @@ fn main() -> Result<()> {
         staging.join("plan.json"),
         serde_json::to_vec_pretty(&report)?,
     )?;
-    for file in ["module.wasm", "manifest.yaml", "aegis.elf", "plan.json"] {
+    let cargo_lock = fs::read(package.join("Cargo.lock")).unwrap_or_default();
+    let kernel_rev = Command::new("git")
+        .args([
+            "-C",
+            &root.join("target/hermit/kernel").to_string_lossy(),
+            "rev-parse",
+            "HEAD",
+        ])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+        .unwrap_or_else(|| "unknown".into());
+    let elf_bytes = fs::read(&image)?;
+    let release = aegis::release::ReleaseRecord::compute(
+        policy.application(),
+        features.iter().map(|s| (*s).to_owned()).collect(),
+        yaml.as_bytes(),
+        &wasm,
+        &cargo_lock,
+        &kernel_rev,
+        &elf_bytes,
+    );
+    fs::write(
+        staging.join("release.json"),
+        serde_json::to_vec_pretty(&release)?,
+    )?;
+    for file in [
+        "module.wasm",
+        "manifest.yaml",
+        "aegis.elf",
+        "plan.json",
+        "release.json",
+    ] {
         fs::rename(staging.join(file), out.join(file))?;
     }
     println!("{report}");

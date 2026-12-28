@@ -40,8 +40,8 @@ stateDiagram-v2
 
 调用计数使用原子检查与减一。八个线程争夺一个额度时只有一个能扣费成功。读取前后检查时间及撤销状态。没有将检查、数据库访问和外部交付包在同一事务内。若撤销正好发生在检查之后，操作可能已在执行，已经交付的数据不能追回。当前没有严格的线性化撤销证明。
 
-SQL 采用 UID 和原租户作为条件。当前行不存在或改绑时拒绝，行存在而该租户无相应订单时返回 -1。若绑定先删除再按原值重建，当前模型无法区分两个时代的绑定。更强的会话撤销需要单调版本号。
+SQL 采用 UID 和原租户作为条件。当前行不存在或改绑时拒绝，行存在而该租户无相应订单时返回 -1。对于需要区分“删除后按原值重建”的场景，可信侧可通过 [`SessionRegistry`](../src/identity.rs) 为每次绑定分配单调递增的 `mapping_version` 并经 `Grant::with_session` 绑定，老时代授权会在改绑或重建后立即失效（见 [`tests/phase5_persistence_identity_release.rs`](../tests/phase5_persistence_identity_release.rs)）。
 
-## 设计中的委托
+## 可信侧委托（F04）
 
-v1 不接受 delegation 字段，也没有委托 API。若引入派生授权，建议由可信侧保管父子关系，子授权必须满足主体与租户兼容、资源与操作取交集、截止时间取最早值、共享额度或原子预留子额度。撤销祖先后禁止子树的新操作。禁止通过反复派生复制初始预算。落地前需定义委托链深度、身份版本、恢复和审计关联，并验证[不变量 F04](03-security-invariants.md)。
+YAML 清单不接受 `delegation` 字段，Wasm 也不持有委托句柄。可信 Rust 侧已实现 [`DelegatedGrant`](../src/delegation.rs)（[ADR 0007](adr/0007-delegation.md)），强制执行权限严格缩窄、截止时间取最早值、从父授权原子切分预算（禁止复制放大）、链深上限（≤ 4）、祖先撤销向整棵子树传播以及子读取保守污染根来源集合。回归见 [`tests/delegation_and_migration.rs`](../tests/delegation_and_migration.rs)。
