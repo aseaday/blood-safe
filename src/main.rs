@@ -115,6 +115,7 @@ fn broker(child: &mut Child, grant: &Grant<'_>, audit: &Audit<'_>) -> Result<i64
             }
             WorkerMsg::Failed(1) => bail!("cannot load module or file too large"),
             WorkerMsg::Failed(3) => bail!("worker isolation unavailable"),
+            WorkerMsg::Failed(4) => bail!("module digest mismatch (tampered on disk)"),
             WorkerMsg::Failed(_) => bail!("module rejected or execution trapped"),
             WorkerMsg::Done(value) => loop {
                 let left = grant.time_left()?;
@@ -128,15 +129,25 @@ fn broker(child: &mut Child, grant: &Grant<'_>, audit: &Audit<'_>) -> Result<i64
     }
 }
 
-fn supervise(yaml: &str, path: &str, id: i32, grant: &Grant<'_>, audit: &Audit<'_>) -> Result<i64> {
-    let mut child = Command::new(env::current_exe()?)
-        .args(["--worker", path, &id.to_string()])
+fn supervise(
+    yaml: &str,
+    path: &str,
+    expected_sha256: Option<&str>,
+    id: i32,
+    grant: &Grant<'_>,
+    audit: &Audit<'_>,
+) -> Result<i64> {
+    let mut cmd = Command::new(env::current_exe()?);
+    cmd.args(["--worker", path, &id.to_string()])
         .env_clear()
         .env("AEGIS_POLICY", yaml)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
+        .stderr(Stdio::null());
+    if let Some(digest) = expected_sha256 {
+        cmd.env("AEGIS_WASM_SHA256", digest);
+    }
+    let mut child = cmd.spawn()?;
     let result = broker(&mut child, grant, audit);
     if result.is_err() {
         let _ = child.kill();
@@ -188,13 +199,20 @@ fn dispatch() -> Result<()> {
         request: std::process::id().into(),
         db: None,
     };
-    println!("{}", query(&yaml, &args[1], id, &grant, &audit)?);
+    println!("{}", query(&yaml, &args[1], None, id, &grant, &audit)?);
     Ok(())
 }
 
-fn query(yaml: &str, module: &str, id: i32, grant: &Grant<'_>, audit: &Audit<'_>) -> Result<i64> {
+fn query(
+    yaml: &str,
+    module: &str,
+    expected_sha256: Option<&str>,
+    id: i32,
+    grant: &Grant<'_>,
+    audit: &Audit<'_>,
+) -> Result<i64> {
     audit.log("grant", "issued")?;
-    let result = supervise(yaml, module, id, grant, audit);
+    let result = supervise(yaml, module, expected_sha256, id, grant, audit);
     let outcome = if result.is_ok() {
         "ok"
     } else if grant.time_left().is_err() {

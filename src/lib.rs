@@ -6,6 +6,7 @@ pub mod release;
 pub mod worker;
 
 pub mod abi;
+pub mod defense;
 pub mod delegation;
 pub mod flow;
 mod grant;

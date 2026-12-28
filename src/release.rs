@@ -1,7 +1,7 @@
 //! Verifiable immutable release records and atomic pointer switching / rollback
 //! (see docs/11-builder.md).
 
-use crate::hash::sha256_hex;
+use crate::hash::{ct_eq, hmac_sha256, sha256_hex};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -19,6 +19,8 @@ pub struct ReleaseRecord {
     pub hermit_kernel_rev: String,
     pub elf_sha256: String,
     pub image_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature_hex: Option<String>,
 }
 
 impl ReleaseRecord {
@@ -41,7 +43,55 @@ impl ReleaseRecord {
             hermit_kernel_rev: hermit_kernel_rev.to_owned(),
             elf_sha256: sha256_hex(elf_bytes),
             image_bytes: elf_bytes.len() as u64,
+            signature_hex: None,
         }
+    }
+
+    fn canonical_signing_bytes(&self) -> Vec<u8> {
+        format!(
+            "aegis-release-v{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}",
+            self.schema_version,
+            self.application,
+            self.features.join(","),
+            self.manifest_sha256,
+            self.wasm_sha256,
+            self.cargo_lock_sha256,
+            self.hermit_kernel_rev,
+            self.elf_sha256,
+            self.image_bytes
+        )
+        .into_bytes()
+    }
+
+    /// Sign this release record using an offline deployment signing key (HMAC-SHA256).
+    pub fn sign(&mut self, signing_key: &[u8]) -> Result<()> {
+        ensure!(signing_key.len() >= 16, "signing key too short");
+        let mac = hmac_sha256(signing_key, &self.canonical_signing_bytes());
+        let mut hex = String::with_capacity(64);
+        for b in mac {
+            use std::fmt::Write as _;
+            let _ = write!(&mut hex, "{b:02x}");
+        }
+        self.signature_hex = Some(hex);
+        Ok(())
+    }
+
+    /// Verify the release signature in constant time against `signing_key`.
+    pub fn verify_signature(&self, signing_key: &[u8]) -> Result<()> {
+        let Some(ref sig) = self.signature_hex else {
+            anyhow::bail!("missing release signature");
+        };
+        let mac = hmac_sha256(signing_key, &self.canonical_signing_bytes());
+        let mut expected = String::with_capacity(64);
+        for b in mac {
+            use std::fmt::Write as _;
+            let _ = write!(&mut expected, "{b:02x}");
+        }
+        ensure!(
+            ct_eq(sig.as_bytes(), expected.as_bytes()),
+            "invalid release signature"
+        );
+        Ok(())
     }
 }
 
@@ -71,6 +121,13 @@ pub fn verify_bundle(bundle_dir: &Path) -> Result<ReleaseRecord> {
         elf.len() as u64 == record.image_bytes,
         "aegis.elf size mismatch"
     );
+    Ok(record)
+}
+
+/// Verify both bundle file digests and cryptographic release signature.
+pub fn verify_signed_bundle(bundle_dir: &Path, signing_key: &[u8]) -> Result<ReleaseRecord> {
+    let record = verify_bundle(bundle_dir)?;
+    record.verify_signature(signing_key)?;
     Ok(record)
 }
 
