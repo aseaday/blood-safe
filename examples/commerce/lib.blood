@@ -1,0 +1,32 @@
+namespace commerce
+
+@export("query")
+pub fn query(mode: i32) -> i64 needs { Data, Secret, Network, Storage } {
+    if !valid_mode(mode) {
+        return -1
+    }
+    if mode == 1 {
+        let _cents = Data.cents(42)
+        let out: [u8; 32] = [0; 32]
+        let n = Secret.mac(b"sign_receipt", b"order:42", mut out)
+        if n < 4 { -1 } else { decode_u32_le(out) }
+    } else if mode == 2 {
+        let _cents = Data.cents(42)
+        Storage.put(b"receipt.42", b"0123456789abcdef").to_i64()
+    } else if mode == 3 {
+        let out: [u8; 64] = [0; 64]
+        Storage.get(b"receipt.42", mut out).to_i64()
+    } else if mode == 4 {
+        let stored: [u8; 64] = [0; 64]
+        let n = Storage.get(b"receipt.42", mut stored)
+        if n <= 0 {
+            return -1
+        }
+        let resp: [u8; 64] = [0; 64]
+        Network.call(b"public_ping", stored[0..16], mut resp).to_i64()
+    } else {
+        let _cents = Data.cents(42)
+        let resp: [u8; 64] = [0; 64]
+        Network.call(b"order_sync", b"order:42", mut resp).to_i64()
+    }
+}

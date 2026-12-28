@@ -1,3 +1,7 @@
 #!/bin/sh
 set -eu
-exec "$AEGIS_LD" "--allow-undefined-file=${AEGIS_IMPORTS:?missing generated import list}" "$@"
+if [ "${AEGIS_EXPORT_MEMORY:-0}" = "1" ]; then
+    exec "$AEGIS_LD" --export-memory "--allow-undefined-file=${AEGIS_IMPORTS:?missing generated import list}" "$@"
+else
+    exec "$AEGIS_LD" "--allow-undefined-file=${AEGIS_IMPORTS:?missing generated import list}" "$@"
+fi

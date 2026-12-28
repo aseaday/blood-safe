@@ -33,8 +33,11 @@ fn invalid_exports_cannot_consume_a_grant_in_start() {
 
 #[test]
 fn generated_bindings_match_both_sample_packages() {
-    for app in ["orders", "compute"] {
+    for (app, expected_abi, expected_imports) in
+        [("orders", 1, 1), ("compute", 1, 0), ("commerce", 2, 6)]
+    {
         let dest = std::env::temp_dir().join(format!("sdk-{}-{app}", std::process::id()));
+        let _ = fs::remove_dir_all(&dest);
         let mut command = Command::new(SDK);
         command
             .arg("generate")
@@ -45,19 +48,19 @@ fn generated_bindings_match_both_sample_packages() {
         let contract: Value =
             serde_json::from_slice(&fs::read(dest.join("contract.json")).unwrap()).unwrap();
         assert_eq!(contract["application"], app);
+        assert_eq!(contract["abi"], expected_abi);
         assert_eq!(
             contract["imports"].as_array().unwrap().len(),
-            usize::from(app == "orders")
+            expected_imports
         );
-        let expected = if app == "orders" {
-            "aegis_order_cents\n"
-        } else {
-            ""
-        };
-        assert_eq!(
-            fs::read_to_string(dest.join("imports.txt")).unwrap(),
-            expected
-        );
+        if app == "orders" {
+            assert_eq!(
+                fs::read_to_string(dest.join("imports.txt")).unwrap(),
+                "aegis_order_cents\n"
+            );
+        } else if app == "compute" {
+            assert_eq!(fs::read_to_string(dest.join("imports.txt")).unwrap(), "");
+        }
         for name in ["package.blood", "aegis.blood"] {
             assert_eq!(
                 fs::read(dest.join(name)).unwrap(),

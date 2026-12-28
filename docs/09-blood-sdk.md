@@ -34,22 +34,23 @@ target/debug/aegis-sdk check examples/compute.yaml target/orders.wasm
 
 ## 样例开发流程
 
-1. 阅读对应清单、[订单业务文件](../examples/orders/lib.blood)和[包内指引](../examples/orders/AGENTS.md)。默认只改 lib.blood 和相关测试。
-2. 改完运行 blood check 与 blood test。若工具位于本地目录，先在仓库根设置 PATH 包含 target/toolchain 的绝对路径。
-3. [构建脚本](../scripts/blood-build.sh)重新生成接口，与示例中的两个快照逐字节比对，再把 lib.blood 复制到临时包编译。编译后再次校验，成功才替换 target 下的 Wasm。
-4. 快照不一致时检查生成器、清单和语义差异。策略变更经授权后，只同步 package.blood、aegis.blood 两个生成文件，保留用户编写的 lib.blood。
-5. 运行原生与相应平台测试。仅通过 blood test 不说明宿主实现已经运行。新增应用还要调整脚本中的名称白名单、入口场景和验证器。
+1. 阅读对应清单和业务包（ABI v1 单文件样例 [`examples/orders/lib.blood`](../examples/orders/lib.blood)，或 ABI v2 多文件样例 [`examples/commerce/lib.blood`](../examples/commerce/lib.blood) 与 [`examples/commerce/rules.blood`](../examples/commerce/rules.blood)）。ABI v2 生成的 `Secret`、`Network`、`Storage` 接口直接使用类型安全的 Blood `[u8]` / `mut [u8]` slice，无需 `std.Unsafe`。
+2. 改完运行 `blood check` 与 `blood test`。若工具位于本地目录，先在仓库根设置 `PATH` 包含 `target/toolchain` 的绝对路径。
+3. [构建脚本](../scripts/blood-build.sh)支持示例简写（`./scripts/blood-build.sh orders|compute|commerce`）和任意路径（`./scripts/blood-build.sh <manifest.yaml> <package-dir> [output.wasm]`）。脚本重新生成接口并与包内快照比对，复制包内全部手写 `.blood` 文件到临时目录构建，对 ABI v2 自动附加 `--export-memory`，校验通过后才输出最终 Wasm。
+4. 策略变更经授权后，运行 `aegis-sdk sync <manifest> <existing-directory>` 仅安全刷新 `package.blood`、`aegis.blood`、`imports.txt` 与 `contract.json`，保留所有手写业务文件。
+5. 运行原生与 Hermit 平台测试（如 `./scripts/blood-build.sh commerce` 后打包并运行 `python3 scripts/hermit-boot.py commerce`）。仅通过 `blood test` 不说明宿主实现已经运行。
 
 ## 机器可读反馈
 
-成功报告在 stdout，错误报告在 stderr，失败退出码非零。SDK 拒绝未授权导入时包含 import.module 和 import.name。可通过 code 做分支，避免解析 message 文本。
+成功报告在 stdout，错误报告在 stderr，失败退出码非零。SDK 拒绝未授权导入时包含 `import.module` 和 `import.name`。可通过 `code` 做分支，避免解析 `message` 文本。
 
 | code | 接手者的处理 |
 |---|---|
-| invalid_entry | 修正 query 的导出与参数、结果类型 |
-| invalid_constructor | 移除不兼容的构造器或修正为零参数、零结果函数 |
-| denied_import | 对照清单，删除越权依赖或将权限需求提交给部署方 |
-| invalid_signature | 对照生成声明与宿主 ABI |
-| invalid_input | 检查文件路径、目录是否存在、清单、模块和工具参数 |
+| `invalid_entry` | 修正 `query` 的导出与参数、结果类型 |
+| `invalid_constructor` | 移除不兼容的构造器或修正为零参数、零结果函数 |
+| `missing_memory` | 导入 ABI v2 缓冲区原语时，确保以 `--export-memory` 导出线性内存 `memory` |
+| `denied_import` | 对照清单，删除越权依赖或将权限需求提交给部署方 |
+| `invalid_signature` | 对照生成声明与宿主 ABI |
+| `invalid_input` | 检查文件路径、目录是否存在、清单、模块和工具参数 |
 
-尚未实现通用数据类型生成、完整 mock 工程或业务应用脚手架。新增这些功能时，优先复用真实校验器与可信测试适配器，避免测试环境比生产策略宽松。
+`Grant::run_with_stats` 提供本地执行诊断（fuel 消耗、线性内存字节数与宿主调用次数），不放松任何安全边界。通用数据类型生成与完整宿主 mock 框架留待后续扩展。
