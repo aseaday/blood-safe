@@ -1,0 +1,88 @@
+namespace erp_core
+
+@export("handle")
+pub fn handle() -> i32 needs { Http, Data, Identity, Clock, Secret } {
+    let method_buf: [u8; 16] = [0; 16]
+    let mlen = Http.method(mut method_buf)
+    let path_buf: [u8; 256] = [0; 256]
+    let plen = Http.path(mut path_buf)
+
+    if eq_prefix(method_buf, mlen, b"POST") && eq_prefix(path_buf, plen, b"/api/part") {
+        let body: [u8; 8192] = [0; 8192]
+        let blen = Http.body(mut body)
+        let blen_u: u64 = if blen > 0 { blen.to_u64() } else { 0 }
+        return handle_create_part(body, blen_u)
+    }
+
+    if eq_prefix(method_buf, mlen, b"GET") && eq_prefix(path_buf, plen, b"/api/part") {
+        return handle_list_parts()
+    }
+
+    if eq_prefix(method_buf, mlen, b"POST") && eq_prefix(path_buf, plen, b"/api/stock/location") {
+        let body: [u8; 8192] = [0; 8192]
+        let blen = Http.body(mut body)
+        let blen_u: u64 = if blen > 0 { blen.to_u64() } else { 0 }
+        return handle_create_location(body, blen_u)
+    }
+
+    if eq_prefix(method_buf, mlen, b"GET") && eq_prefix(path_buf, plen, b"/api/stock/location") {
+        return handle_list_locations()
+    }
+
+    if eq_prefix(method_buf, mlen, b"POST") && eq_prefix(path_buf, plen, b"/api/stock") {
+        let body: [u8; 8192] = [0; 8192]
+        let blen = Http.body(mut body)
+        let blen_u: u64 = if blen > 0 { blen.to_u64() } else { 0 }
+        return handle_create_stock(body, blen_u)
+    }
+
+    if eq_prefix(method_buf, mlen, b"POST") && eq_prefix(path_buf, plen, b"/api/stock/add") {
+        let body: [u8; 8192] = [0; 8192]
+        let blen = Http.body(mut body)
+        let blen_u: u64 = if blen > 0 { blen.to_u64() } else { 0 }
+        return handle_stock_add(body, blen_u)
+    }
+
+    if eq_prefix(method_buf, mlen, b"POST") && eq_prefix(path_buf, plen, b"/api/stock/remove") {
+        let body: [u8; 8192] = [0; 8192]
+        let blen = Http.body(mut body)
+        let blen_u: u64 = if blen > 0 { blen.to_u64() } else { 0 }
+        return handle_stock_remove(body, blen_u)
+    }
+
+    if eq_prefix(method_buf, mlen, b"POST") && eq_prefix(path_buf, plen, b"/api/stock/transfer") {
+        let body: [u8; 8192] = [0; 8192]
+        let blen = Http.body(mut body)
+        let blen_u: u64 = if blen > 0 { blen.to_u64() } else { 0 }
+        return handle_stock_transfer(body, blen_u)
+    }
+
+    if eq_prefix(method_buf, mlen, b"POST") && eq_prefix(path_buf, plen, b"/api/stock/count") {
+        let body: [u8; 8192] = [0; 8192]
+        let blen = Http.body(mut body)
+        let blen_u: u64 = if blen > 0 { blen.to_u64() } else { 0 }
+        return handle_stock_count(body, blen_u)
+    }
+
+    if eq_prefix(method_buf, mlen, b"GET") && eq_prefix(path_buf, plen, b"/api/stock/track") {
+        return handle_stock_track()
+    }
+
+    if eq_prefix(method_buf, mlen, b"GET") {
+        let id_buf: [u8; 128] = [0; 128]
+        let ilen = extract_path_param(path_buf, plen, b"/api/stock/", b"", mut id_buf)
+        if ilen > 0 {
+            return handle_get_stock(id_buf, ilen.to_u64())
+        }
+    }
+
+    let _ = Http.respond(404, b"{\"errors\":{\"resource\":[\"not found\"]}}")
+    0
+}
+
+test "erp extract_path_param parses stock id cleanly" {
+    let out: [u8; 64] = [0; 64]
+    let n = extract_path_param(b"/api/stock/stk_123_1", 20, b"/api/stock/", b"", mut out)
+    assert n == 9
+    assert eq_prefix(out, n, b"stk_123_1")
+}

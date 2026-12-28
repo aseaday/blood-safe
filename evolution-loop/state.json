@@ -2,7 +2,7 @@
   "version": 1,
   "branch": "iter/oss-driven-primitives",
   "status": "running",
-  "iteration": 15,
+  "iteration": 16,
   "consecutive_failures": 0,
   "active_target": "03-erp-inventory-invoice",
   "trigger_tag": "blood-safe-oss-primitive-loop",
@@ -140,7 +140,7 @@
         {
           "id": "S3-03",
           "title": "Inventory parts, stock items, locations & movement ledger",
-          "status": "pending",
+          "status": "passed",
           "gaps": ["GAP-008"],
           "acceptance": "All stock add/remove/transfer/count contract tests pass with immutable ledger audit."
         },

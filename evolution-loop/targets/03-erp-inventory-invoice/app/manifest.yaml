@@ -1,0 +1,90 @@
+application: erp_core
+capabilities:
+  http:
+    routes:
+      - method: POST
+        path: "/api/part"
+        auth: required
+        required_roles: [clerk, approver, admin]
+      - method: GET
+        path: "/api/part"
+        auth: required
+        required_roles: [clerk, approver, admin]
+      - method: POST
+        path: "/api/stock/location"
+        auth: required
+        required_roles: [clerk, approver, admin]
+      - method: GET
+        path: "/api/stock/location"
+        auth: required
+        required_roles: [clerk, approver, admin]
+      - method: POST
+        path: "/api/stock"
+        auth: required
+        required_roles: [clerk, approver, admin]
+      - method: GET
+        path: "/api/stock/{id}"
+        auth: required
+        required_roles: [clerk, approver, admin]
+      - method: POST
+        path: "/api/stock/add"
+        auth: required
+        required_roles: [clerk, approver, admin]
+      - method: POST
+        path: "/api/stock/remove"
+        auth: required
+        required_roles: [clerk, approver, admin]
+      - method: POST
+        path: "/api/stock/transfer"
+        auth: required
+        required_roles: [clerk, approver, admin]
+      - method: POST
+        path: "/api/stock/count"
+        auth: required
+        required_roles: [clerk, approver, admin]
+      - method: GET
+        path: "/api/stock/track"
+        auth: required
+        required_roles: [clerk, approver, admin]
+    max_request_bytes: 32768
+    max_response_bytes: 32768
+  data:
+    isolation: tenant
+    transactions: true
+    max_tx_ops: 8
+    max_record_bytes: 32768
+    max_query_limit: 50
+    collections:
+      - name: parts
+        operations: [get, insert, query]
+        allowed_roles: [clerk, approver, admin]
+        unique_fields: [sku]
+        filter_fields: [sku]
+      - name: locations
+        operations: [get, insert, query]
+        allowed_roles: [clerk, approver, admin]
+        unique_fields: [code]
+        filter_fields: [code]
+      - name: stock_items
+        operations: [get, insert, update, query]
+        allowed_roles: [clerk, approver, admin]
+        filter_fields: [part, location]
+      - name: stock_ledger
+        operations: [get, insert, query]
+        allowed_roles: [clerk, approver, admin]
+        filter_fields: [item, code]
+  identity:
+    read: [subject, roles]
+  clock:
+    resolution_ms: 1000
+  secrets:
+    token_issuers:
+      - name: session
+        ttl_seconds: 3600
+        allowed_roles: [clerk, approver, accountant, admin]
+    isolation: tenant
+  compute:
+    memory_pages: 128
+    fuel: 10000000
+    host_calls: 128
+    timeout_ms: 5000

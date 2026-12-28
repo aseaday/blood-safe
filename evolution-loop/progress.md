@@ -309,6 +309,26 @@
 - **未运行项与限制**：未在 QEMU 重跑 Hermit 镜像矩阵（Hermit Builder 已对 `capabilities.data` 显式拒绝）。
 - **下一轮（Iteration 16）最小任务**：攻克 Target 3 **`S3-03`（InvenTree 库存零件、库位、原子加减/转移/盘点与不可篡改流水账本）** — 创建 `evolution-loop/targets/03-erp-inventory-invoice/app/`（`manifest.yaml` 声明 ERP 全套角色、只追加 `stock_ledger`/`financial_audit` 与 `transactions: true`，由 `aegis-sdk generate` 生成 `aegis.blood`/`package.blood`）及 `examples/erp_gateway.rs` + `run-conformance.sh`，用纯 Blood 实现 `S3-03` 全部库存路由并通过 `01_inventory_stock_ledger.hurl`（11 步）！
 
+## Iteration 16 — 完成 `S3-03`：纯 Blood InvenTree 库存零件/库位/原子加减转移盘点与只追加流水账本（2026-12-28）
+
+- **目标**：在纯 Blood 中构建 Target 3 ERP 应用 `erp_core` 并打通 `S3-03`（`01_inventory_stock_ledger.hurl`，11 步），利用上一轮落地的 `Data.tx` 原子事务与 `if_match` 乐观锁实现库存加减、防超卖、跨库位原子转移、盘点及只追加不可篡改 `stock_ledger` 审计。
+- **核心改动**：
+  - **纯 Blood ERP 核心应用（`evolution-loop/targets/03-erp-inventory-invoice/app/`）**：
+    - `manifest.yaml`：按最小权限原则声明 `S3-03` 11 条受保护路由（`required_roles: [clerk, approver, admin]`）、`transactions: true`（`max_tx_ops: 8`）与 4 个集合（`parts`/`locations`/`stock_items` 与只追加 `stock_ledger: [get, insert, query]`，不开放任何 `delete`）。
+    - `aegis.blood` & `package.blood`：由 `aegis-sdk generate` 生成同步（含 `Data.tx` 且不含 `Data.delete`）。
+    - `util.blood`、`inventory.blood`、`lib.blood`：实现零件/库位创建查询、库存创建与 `add`/`remove`/`transfer`/`count`（每次库存变动均与 `stock_ledger` 写入打包为单次 `Data.tx` + `if_match: {"quantity": cur_qty}` 原子提交，超卖返回 `409` 且 0 写入，转移操作 3-op 原子提交源库扣减 + 目标库入库 + `STOCK_MOVE=20` 流水）及 `GET /api/stock/track`（含 2 项 Blood 单测）。
+  - **ERP 本地网关与契约回归接入**：
+    - `examples/erp_gateway.rs`：签发 `clerk`/`approver`/`accountant`/`admin` 四角色本地测试令牌，挂载持久化 `SqliteDataBackend`、`SqliteStorageBackend` 与 `LoggingErpWebhookBackend`。
+    - `evolution-loop/targets/03-erp-inventory-invoice/run-conformance.sh`（自动被 `loop-check.sh` 发现执行）：构建 `target/erp_core.wasm` 并跑通 `01_inventory_stock_ledger.hurl`（11 请求）。
+- **受影响的信任边界与不变量**：本轮未改动可信底座 Rust 源码（全部业务留在 Blood），零退化保持 `I01–I07` 与 `F01–F04`，只追加 `stock_ledger` 在清单与运行时层均无 `update`/`delete` 权限。
+- **验证命令与结果**：
+  - `cargo fmt && ./evolution-loop/scripts/loop-check.sh`：**ALL CHECKS PASSED**
+    - 全量 Rust 测试（含 `data_transactions` 4/4、`declassification` 6/6、`large_storage` 4/4、`rbac_projection` 4/4、`aegis-builder` 4/4）、`clippy -D warnings`、Hermit fmt、`orders`/`compute`/`commerce` 全部通过。
+    - Target 1（13/13 Hurl / 157 请求）、Target 2（4/4 Hurl / 21 请求）、Target 3（`erp_core` 2/2 Blood 单测 + `01_inventory_stock_ledger.hurl` 11/11 请求）全绿。
+- **未运行项与限制**：Target 3 剩余 3 个业务切片（`S3-04` 审批订单、`S3-05` 发票付款审计、`S3-06` 文档导出与税务 Webhook）将在后续 3 轮逐一完成。
+- **下一轮（Iteration 17）最小任务**：攻克 Target 3 **`S3-04`（InvenTree 采购单 PO 与销售单 SO 审批 RBAC + 发货/收货原子联动库存）** — 在 `erp_core` 清单增量声明 `sales_orders` / `purchase_orders` 集合及 `/api/order/{so,po}` 路由（审批端点 `/approve`、`/issue` 宿主强制 `required_roles: [approver, admin]`），同步 SDK，新增纯 Blood `orders.blood` 用 `Data.tx` 实现审批后发货原子扣减库存与收货原子入库，接入并跑通 `02_orders_approval_rbac.hurl`（14 步）！
+
+
 
 
 
