@@ -1,0 +1,39 @@
+{
+  "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+  "code_lines": {
+    "trusted_rust_src": 4644,
+    "sample_business_blood_and_wat": 185,
+    "sample_manifests_yaml": 107
+  },
+  "groups": {
+    "A_plain_rust": {
+      "enforces_ifc": false,
+      "verified_in": "tests/evolution_suite.rs"
+    },
+    "B_constrained_rust_grant": {
+      "enforces_ifc": true,
+      "exfil_deliveries": 0,
+      "verified_in": "tests/evolution_suite.rs"
+    },
+    "C_wasm_aegis_native": {
+      "enforces_ifc": true,
+      "exfil_deliveries": 0,
+      "verified_in": "tests/evolution_suite.rs",
+      "suite_wall_ms": 537.43
+    },
+    "D_wasm_aegis_hermit": {
+      "application": "commerce",
+      "features": [
+        "orders",
+        "secrets",
+        "network",
+        "storage"
+      ],
+      "image_bytes": 3640696
+    }
+  },
+  "limitations": [
+    "Synthetic benchmark tasks; does not measure real LLM generation token cost or human review effort.",
+    "R = delta_TCB / delta_business must be computed across multi-version commit series rather than a single snapshot."
+  ]
+}

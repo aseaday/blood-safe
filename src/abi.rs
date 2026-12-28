@@ -47,6 +47,7 @@ pub fn version(policy: &Manifest) -> u32 {
 
 /// Authorized host import descriptors for this deployment policy.
 pub fn import_specs(policy: &Manifest) -> Vec<ImportSpec> {
+    #[allow(unused_mut)]
     let mut specs = Vec::new();
     #[cfg(feature = "orders")]
     if policy.reads_orders() {
@@ -123,6 +124,7 @@ fn scalar(ty: &ExternType) -> bool {
 }
 
 fn matches_import_signature(name: &str, ty: &ExternType) -> bool {
+    #[allow(unused_variables)]
     let Some(func) = ty.func() else {
         return false;
     };

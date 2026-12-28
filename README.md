@@ -63,16 +63,17 @@ rustup toolchain install nightly-2026-12-26 --profile minimal --component rust-s
 
 ### ARM64 组件对照实验
 
-[启动验证器](scripts/hermit-boot.py)用 llvm-size 读取代码段长度、用 llvm-nm 检查已定义符号，并核对启动的内核特性、业务结果、拒绝用例和正常关机。完整脚本交错启动六种镜像，每种 11 次。五个订单镜像使用逐字节相同的 Blood Wasm，计算样例单独验证。详见[当前原始记录](benchmarks/hermit-sdk-v1.json)和[接入 SDK 前的基线](benchmarks/hermit-arm64.json)。
+[启动验证器](scripts/hermit-boot.py)用 llvm-size 读取代码段长度、用 llvm-nm 检查已定义符号，并核对启动的内核特性、业务结果、拒绝用例和正常关机。完整脚本交错启动六种镜像，每种 11 次。五个订单镜像使用逐字节相同的 Blood Wasm，计算样例单独验证；多原语 Blood 样例 `commerce` 另行 11 轮验证。详见[ABI v2 Linux x86_64 实测记录](benchmarks/hermit-abi-v2-linux-x86_64.json)、[SDK v1 macOS arm64 基线](benchmarks/hermit-sdk-v1.json)和[接入 SDK 前的基线](benchmarks/hermit-arm64.json)。
 
 | 清单 | ELF 字节 | .text 字节 | 进入应用中位数（ms） | TCP / 回环 / Virtio-FS / 内存文件系统符号数 |
 | --- | ---: | ---: | ---: | --- |
-| [compute](examples/compute.yaml) | 3,365,056 | 1,624,672 | 11.205 | 0 / 0 / 0 / 69 |
-| [orders](examples/orders.yaml) | 3,409,912 | 1,646,880 | 11.291 | 0 / 0 / 0 / 69 |
-| [orders-stats](examples/orders-stats.yaml) | 3,439,992 | 1,663,088 | 13.662 | 0 / 0 / 0 / 69 |
-| [orders-tcp](examples/orders-tcp.yaml) | 3,604,000 | 1,751,452 | 15.236 | 17 / 4 / 0 / 69 |
-| [orders-fs](examples/orders-fs.yaml) | 3,586,456 | 1,739,152 | 14.061 | 0 / 0 / 94 / 69 |
-| [orders-both](examples/orders-both.yaml) | 3,764,448 | 1,829,180 | 17.506 | 16 / 3 / 88 / 69 |
+| [compute](examples/compute.yaml) | 3,496,824 | 1,699,980 | 18.862 | 0 / 0 / 0 / 69 |
+| [orders](examples/orders.yaml) | 3,548,448 | 1,723,788 | 18.530 | 0 / 0 / 0 / 69 |
+| [orders-stats](examples/orders-stats.yaml) | 3,579,840 | 1,740,760 | 21.658 | 0 / 0 / 0 / 69 |
+| [orders-tcp](examples/orders-tcp.yaml) | 3,744,696 | 1,828,308 | 22.680 | 17 / 4 / 0 / 69 |
+| [orders-fs](examples/orders-fs.yaml) | 3,729,088 | 1,815,984 | 22.392 | 0 / 0 / 94 / 69 |
+| [orders-both](examples/orders-both.yaml) | 3,904,648 | 1,906,016 | 27.414 | 16 / 3 / 88 / 69 |
+| [commerce](examples/commerce.yaml) | 3,640,696 | 1,776,556 | 17.973 | 0 / 0 / 0 / 69 |
 
 **裁剪边界**　关闭 TCP 和 Virtio-FS 可移除这两组可选代码。固定版本的 [Hermit 启动流程](https://github.com/hermit-os/kernel/blob/78b970a3856e4d1cc97f1dc89f66ea33e270e5ca/src/rt.rs#L47-L51)仍初始化[基础文件系统](https://github.com/hermit-os/kernel/blob/78b970a3856e4d1cc97f1dc89f66ea33e270e5ca/src/fs/mod.rs#L345-L399)。所有镜像都含内存文件系统。符号数按命名空间匹配已定义符号，会受内联和链接优化影响。代码段大小不能直接换算成可信代码行数或运行时内存。
 
