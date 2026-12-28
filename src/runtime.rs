@@ -111,8 +111,25 @@ fn write_guest_bytes<H>(
     i32::try_from(src.len()).map_err(|_| wasmi::Error::new("output length overflow"))
 }
 
+/// Execution diagnostics observed by the trusted runtime (never influences authorization).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RunMetrics {
+    pub value: i64,
+    pub fuel_consumed: u64,
+    pub memory_bytes: usize,
+}
+
 /// Low-level adapter for a trusted broker that enforces the grant on every call.
 pub(crate) fn execute<H: HostOps>(policy: &Manifest, wasm: &[u8], id: i32, host: H) -> Result<i64> {
+    Ok(execute_with_metrics(policy, wasm, id, host)?.value)
+}
+
+pub(crate) fn execute_with_metrics<H: HostOps>(
+    policy: &Manifest,
+    wasm: &[u8],
+    id: i32,
+    host: H,
+) -> Result<RunMetrics> {
     ensure!(wasm.len() <= MAX_MODULE_BYTES, "module too large");
     ensure!(wasm.starts_with(b"\0asm"), "expected binary WebAssembly");
     let mut config = Config::default();
@@ -297,5 +314,15 @@ pub(crate) fn execute<H: HostOps>(policy: &Manifest, wasm: &[u8], id: i32, host:
     if let Some(init) = instance.get_func(&store, "__wasm_call_ctors") {
         init.typed::<(), ()>(&store)?.call(&mut store, ())?;
     }
-    Ok(query.call(&mut store, id)?)
+    let value = query.call(&mut store, id)?;
+    let remaining_fuel = store.get_fuel().unwrap_or(0);
+    let fuel_consumed = budget.fuel.saturating_sub(remaining_fuel);
+    let memory_bytes = instance
+        .get_memory(&store, crate::abi::MEMORY)
+        .map_or(0, |m| m.data_size(&store));
+    Ok(RunMetrics {
+        value,
+        fuel_consumed,
+        memory_bytes,
+    })
 }

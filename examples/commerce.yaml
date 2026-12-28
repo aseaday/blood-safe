@@ -1,0 +1,36 @@
+application: commerce
+capabilities:
+  database:
+    resources: [orders]
+    operations: [read]
+    isolation: tenant
+  secrets:
+    operations: [sign_receipt]
+    isolation: tenant
+  network:
+    max_calls: 2
+    operations:
+      - name: public_ping
+        recipient: { kind: service, name: health }
+        destination: "https://health.internal/ping"
+        operation: ping
+        purpose: liveness
+        max_response_bytes: 64
+        allow_sources: [public]
+      - name: order_sync
+        recipient: { kind: tenant }
+        destination: "https://sync.internal/orders"
+        operation: push
+        purpose: tenant_sync
+        max_response_bytes: 64
+        allow_sources: [public, tenant_orders]
+  storage:
+    operations: [read, write, delete]
+    isolation: tenant
+    max_bytes: 64
+    max_object_bytes: 32
+  compute:
+    memory_pages: 4
+    fuel: 200000
+    host_calls: 10
+    timeout_ms: 2000

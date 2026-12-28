@@ -27,7 +27,7 @@ fn describe(policy: &Manifest) -> Value {
     })
 }
 
-fn generate(policy: &Manifest, out: &Path) -> Result<()> {
+fn generate(policy: &Manifest, out: &Path, allow_existing: bool) -> Result<()> {
     let name = policy.application();
     ensure!(
         name.len() <= 64
@@ -91,8 +91,12 @@ fn generate(policy: &Manifest, out: &Path) -> Result<()> {
     let package = format!(
         "Package {{\n    name: \"{name}\"\n    version: \"0.1.0\"\n    ffi: Ffi {{\n        symbols: {symbols:?}\n    }}\n}}\n"
     );
-    // Refuse existing directories so a previous SDK or handwritten sources cannot be overwritten.
-    fs::create_dir(out)?;
+    if allow_existing {
+        ensure!(out.is_dir(), "sync target must be an existing directory");
+    } else {
+        // Refuse existing directories so a previous SDK or handwritten sources cannot be overwritten.
+        fs::create_dir(out)?;
+    }
     fs::write(out.join("package.blood"), package)?;
     fs::write(out.join("aegis.blood"), sdk)?;
     fs::write(out.join("imports.txt"), imports)?;
@@ -106,16 +110,19 @@ fn generate(policy: &Manifest, out: &Path) -> Result<()> {
 fn dispatch() -> Result<Value> {
     let args: Vec<_> = env::args().skip(1).collect();
     ensure!(
-        args.len() == 3 && matches!(args[0].as_str(), "generate" | "check"),
-        "usage: aegis-sdk generate <manifest> <new-directory> | check <manifest> <wasm>"
+        args.len() == 3 && matches!(args[0].as_str(), "generate" | "sync" | "check"),
+        "usage: aegis-sdk generate <manifest> <new-directory> | sync <manifest> <existing-directory> | check <manifest> <wasm>"
     );
     let yaml = String::from_utf8(bounded(File::open(&args[1])?, 16384)?)?;
     let policy = Manifest::parse(&yaml)?;
-    if args[0] == "generate" {
-        generate(&policy, Path::new(&args[2]))?;
-    } else {
-        let bytes = bounded(File::open(&args[2])?, MAX_MODULE_BYTES)?;
-        abi::validate(&policy, &bytes)?;
+    match args[0].as_str() {
+        "generate" => generate(&policy, Path::new(&args[2]), false)?,
+        "sync" => generate(&policy, Path::new(&args[2]), true)?,
+        "check" => {
+            let bytes = bounded(File::open(&args[2])?, MAX_MODULE_BYTES)?;
+            abi::validate(&policy, &bytes)?;
+        }
+        _ => unreachable!(),
     }
     Ok(json!({"ok":true,"contract":describe(&policy)}))
 }

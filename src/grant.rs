@@ -106,6 +106,13 @@ impl<'a> Grant<'a> {
         self.tenant
     }
 
+    pub fn host_calls_used(&self) -> u32 {
+        self.policy
+            .compute
+            .host_calls
+            .saturating_sub(self.remaining.load(Ordering::Relaxed))
+    }
+
     /// Snapshot of conservative provenance sources accumulated on this grant.
     /// Replacing the guest module on the same grant never clears these labels.
     pub fn sources(&self) -> BTreeSet<FlowSource> {
