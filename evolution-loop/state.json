@@ -1,0 +1,171 @@
+{
+  "version": 1,
+  "branch": "iter/oss-driven-primitives",
+  "status": "running",
+  "iteration": 0,
+  "consecutive_failures": 0,
+  "active_target": "01-realworld-cms",
+  "trigger_tag": "blood-safe-oss-primitive-loop",
+  "trigger_id": "dbe09d6e-4a39-5dcb-9e92-da320dae5b13",
+  "targets": [
+    {
+      "id": "01-realworld-cms",
+      "kind": "cms",
+      "name": "RealWorld Conduit CMS API",
+      "upstream_repo": "realworld-apps/realworld",
+      "upstream_spec_dir": "evolution-loop/targets/01-realworld-cms/upstream",
+      "oracle": "Official OpenAPI spec + 13 Hurl conformance suites under upstream/hurl/",
+      "status": "in_progress",
+      "slices": [
+        {
+          "id": "S1-01",
+          "title": "ABI v3 structured request/response entrypoint + HTTP host gateway",
+          "status": "pending",
+          "gaps": ["GAP-001"],
+          "acceptance": "Guest handles structured (method, path, query, auth_ctx, body) -> (status, body) via bounded linear memory; negative tests for oversized payloads, missing exports, unauthorized imports, and tenant/principal spoofing pass; Blood sample compiles and responds to GET /api/tags skeleton."
+        },
+        {
+          "id": "S1-02",
+          "title": "Identity/Subject auth + Secret token/password primitives (/users, /users/login, /user)",
+          "status": "pending",
+          "gaps": ["GAP-002", "GAP-003", "GAP-005"],
+          "acceptance": "Host manages password KDF/verify and bearer token sign/verify without exposing raw secrets to Wasm; auth.hurl and errors_auth.hurl pass 100%."
+        },
+        {
+          "id": "S1-03",
+          "title": "Declarative Data resource CRUD + ownership/follow (/profiles)",
+          "status": "pending",
+          "gaps": ["GAP-004"],
+          "acceptance": "Generic manifest-declared Data collections (get/put/update/delete/query) enforced by host with tenant+subject scoping; profiles.hurl and errors_profiles.hurl pass 100%."
+        },
+        {
+          "id": "S1-04",
+          "title": "Articles CRUD + controlled clock (/articles, /articles/{slug})",
+          "status": "pending",
+          "gaps": ["GAP-004", "GAP-005"],
+          "acceptance": "Host provides monotonic/request-scoped clock primitive; articles.hurl, errors_articles.hurl, and errors_authorization.hurl pass 100%."
+        },
+        {
+          "id": "S1-05",
+          "title": "Articles listing, filtering, pagination, feed & tags (/articles, /articles/feed, /tags)",
+          "status": "pending",
+          "gaps": ["GAP-004"],
+          "acceptance": "Indexed/bounded query filters and pagination in Data primitive without exposing raw SQL; feed.hurl, pagination.hurl, and tags.hurl pass 100%."
+        },
+        {
+          "id": "S1-06",
+          "title": "Comments & Favorites (/articles/{slug}/comments, /favorite)",
+          "status": "pending",
+          "gaps": ["GAP-004"],
+          "acceptance": "comments.hurl, errors_comments.hurl, and favorites.hurl pass 100%."
+        },
+        {
+          "id": "S1-07",
+          "title": "Full RealWorld Conduit conformance & security regression",
+          "status": "pending",
+          "gaps": [],
+          "acceptance": "All 13 upstream Hurl test files pass end-to-end against Blood-compiled Wasm running on Aegis, plus full cargo test + security invariant regression."
+        }
+      ]
+    },
+    {
+      "id": "02-ghost-cms-core",
+      "kind": "cms",
+      "name": "Ghost Headless CMS Core (Draft/Publish, Field RBAC, Media, Webhooks)",
+      "upstream_repo": "TryGhost/Ghost",
+      "upstream_spec_dir": "evolution-loop/targets/02-ghost-cms-core/upstream",
+      "oracle": "Upstream Content/Admin API specs for posts/tags/members/media/webhooks",
+      "status": "pending",
+      "slices": [
+        {
+          "id": "S2-01",
+          "title": "Fetch Ghost core API specs & freeze conformance test suite",
+          "status": "pending",
+          "gaps": [],
+          "acceptance": "Upstream Ghost API contract tests captured locally."
+        },
+        {
+          "id": "S2-02",
+          "title": "Field-level & role-based visibility (Admin vs Public Content API)",
+          "status": "pending",
+          "gaps": ["GAP-002", "GAP-004"],
+          "acceptance": "Public guests cannot read drafts or private author/member fields even under malicious Wasm replacement."
+        },
+        {
+          "id": "S2-03",
+          "title": "Controlled information-flow declassification (Draft -> Published projection)",
+          "status": "pending",
+          "gaps": ["GAP-006"],
+          "acceptance": "Host-enforced declassification primitive publishes only declared public projection fields; private draft leakage blocked by M1 flow."
+        },
+        {
+          "id": "S2-04",
+          "title": "Large media object Storage (>4KB chunked/handle storage + metadata)",
+          "status": "pending",
+          "gaps": ["GAP-007"],
+          "acceptance": "Upload/download/delete media blobs >4KB with strict atomic tenant quota and label inheritance."
+        },
+        {
+          "id": "S2-05",
+          "title": "Publish Webhooks via Network + Flow gate",
+          "status": "pending",
+          "gaps": ["GAP-006"],
+          "acceptance": "Only declassified published events can leave via authorized webhook destinations; tainted draft/member data blocked with zero outbound calls."
+        }
+      ]
+    },
+    {
+      "id": "03-erp-inventory-invoice",
+      "kind": "erp",
+      "name": "Lightweight ERP Core (InvenTree Stock/Orders + Crater Invoicing)",
+      "upstream_repo": "inventree/InvenTree + crater-invoice-inc/crater",
+      "upstream_spec_dir": "evolution-loop/targets/03-erp-inventory-invoice/upstream",
+      "oracle": "Upstream stock movement, purchase/sales order, and invoice/payment API contracts",
+      "status": "pending",
+      "slices": [
+        {
+          "id": "S3-01",
+          "title": "Fetch InvenTree & Crater API schemas and freeze ERP contract tests",
+          "status": "pending",
+          "gaps": [],
+          "acceptance": "Contract suite covering parts, stock moves, purchase/sales orders, invoices, payments, and concurrency invariants."
+        },
+        {
+          "id": "S3-02",
+          "title": "Multi-record atomic Data transactions + optimistic locking",
+          "status": "pending",
+          "gaps": ["GAP-008"],
+          "acceptance": "Concurrent stock allocations cannot oversell; failed multi-step writes roll back atomically."
+        },
+        {
+          "id": "S3-03",
+          "title": "Inventory parts, stock items, locations & movement ledger",
+          "status": "pending",
+          "gaps": ["GAP-008"],
+          "acceptance": "All stock add/remove/transfer/count contract tests pass with immutable ledger audit."
+        },
+        {
+          "id": "S3-04",
+          "title": "Purchase & Sales Order workflow with role-based approval delegation",
+          "status": "pending",
+          "gaps": ["GAP-002", "GAP-008"],
+          "acceptance": "Approval boundaries enforced by host delegation/roles; unapproved orders cannot ship or post."
+        },
+        {
+          "id": "S3-05",
+          "title": "Invoicing, tax, partial payments & tamper-evident financial audit",
+          "status": "pending",
+          "gaps": ["GAP-008"],
+          "acceptance": "Invoice lifecycle (draft -> sent -> partial -> paid -> void) matches Crater semantics and satisfies I06 audit invariant."
+        },
+        {
+          "id": "S3-06",
+          "title": "Invoice document export (Storage) & payment/tax webhook (Secret + Network + Flow)",
+          "status": "pending",
+          "gaps": ["GAP-006", "GAP-007"],
+          "acceptance": "Full ERP conformance suite and cross-capability security tests pass 100%."
+        }
+      ]
+    }
+  ]
+}
