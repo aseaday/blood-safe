@@ -20,6 +20,12 @@ pub const HOST: &str = "env";
 pub const ORDER_CENTS: &str = "aegis_order_cents";
 #[cfg(feature = "secrets")]
 pub const SECRET_MAC: &str = "aegis_secret_mac";
+#[cfg(feature = "secrets")]
+pub const SECRET_PASSWORD_HASH: &str = "aegis_secret_password_hash";
+#[cfg(feature = "secrets")]
+pub const SECRET_PASSWORD_VERIFY: &str = "aegis_secret_password_verify";
+#[cfg(feature = "secrets")]
+pub const SECRET_TOKEN_ISSUE: &str = "aegis_secret_token_issue";
 #[cfg(feature = "network")]
 pub const NET_CALL: &str = "aegis_net_call";
 #[cfg(feature = "storage")]
@@ -38,6 +44,9 @@ pub const HTTP_QUERY: &str = "aegis_http_query";
 pub const HTTP_BODY: &str = "aegis_http_body";
 #[cfg(feature = "http")]
 pub const HTTP_RESPOND: &str = "aegis_http_respond";
+pub const IDENTITY_SUBJECT: &str = "aegis_identity_subject";
+pub const IDENTITY_ROLES: &str = "aegis_identity_roles";
+pub const CLOCK_NOW_MS: &str = "aegis_clock_now_ms";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ImportSpec {
@@ -49,12 +58,17 @@ pub struct ImportSpec {
 
 /// Active ABI version for a deployment manifest:
 /// - 3 when structured HTTP gateway capability (`capabilities.http`) is authorized;
-/// - 2 when any bounded linear-memory primitive (secrets, network, storage) is authorized;
+/// - 2 when any bounded linear-memory primitive (secrets, network, storage, identity) or clock is authorized;
 /// - 1 for scalar-only policies.
 pub fn version(policy: &Manifest) -> u32 {
     if policy.uses_http() {
         VERSION_V3
-    } else if policy.uses_secrets() || policy.uses_network() || policy.uses_storage() {
+    } else if policy.uses_secrets()
+        || policy.uses_network()
+        || policy.uses_storage()
+        || policy.uses_identity()
+        || policy.uses_clock()
+    {
         VERSION_V2
     } else {
         VERSION
@@ -79,7 +93,6 @@ pub fn entry_signature(policy: &Manifest) -> &'static str {
 
 /// Authorized host import descriptors for this deployment policy.
 pub fn import_specs(policy: &Manifest) -> Vec<ImportSpec> {
-    #[allow(unused_mut)]
     let mut specs = Vec::new();
     #[cfg(feature = "orders")]
     if policy.reads_orders() {
@@ -91,13 +104,37 @@ pub fn import_specs(policy: &Manifest) -> Vec<ImportSpec> {
         });
     }
     #[cfg(feature = "secrets")]
-    if policy.uses_secrets() {
-        specs.push(ImportSpec {
-            name: SECRET_MAC,
-            signature: "(i32,i32,i32,i32,i32,i32)->i32",
-            permission: "secrets.mac",
-            needs_memory: true,
-        });
+    {
+        if policy.uses_secret_mac() {
+            specs.push(ImportSpec {
+                name: SECRET_MAC,
+                signature: "(i32,i32,i32,i32,i32,i32)->i32",
+                permission: "secrets.mac",
+                needs_memory: true,
+            });
+        }
+        if policy.secrets_password_auth() {
+            specs.push(ImportSpec {
+                name: SECRET_PASSWORD_HASH,
+                signature: "(i32,i32,i32,i32)->i32",
+                permission: "secrets.password",
+                needs_memory: true,
+            });
+            specs.push(ImportSpec {
+                name: SECRET_PASSWORD_VERIFY,
+                signature: "(i32,i32,i32,i32)->i32",
+                permission: "secrets.password",
+                needs_memory: true,
+            });
+        }
+        if policy.uses_token_issuers() {
+            specs.push(ImportSpec {
+                name: SECRET_TOKEN_ISSUE,
+                signature: "(i32,i32,i32,i32,i32,i32,i32,i32)->i32",
+                permission: "secrets.token",
+                needs_memory: true,
+            });
+        }
     }
     #[cfg(feature = "network")]
     if policy.uses_network() {
@@ -152,14 +189,30 @@ pub fn import_specs(policy: &Manifest) -> Vec<ImportSpec> {
             needs_memory: true,
         });
     }
-    #[cfg(not(any(
-        feature = "orders",
-        feature = "secrets",
-        feature = "network",
-        feature = "storage",
-        feature = "http"
-    )))]
-    let _ = policy;
+    if policy.identity_read_subject() {
+        specs.push(ImportSpec {
+            name: IDENTITY_SUBJECT,
+            signature: "(i32,i32)->i32",
+            permission: "identity.subject",
+            needs_memory: true,
+        });
+    }
+    if policy.identity_read_roles() {
+        specs.push(ImportSpec {
+            name: IDENTITY_ROLES,
+            signature: "(i32,i32)->i32",
+            permission: "identity.roles",
+            needs_memory: true,
+        });
+    }
+    if policy.uses_clock() {
+        specs.push(ImportSpec {
+            name: CLOCK_NOW_MS,
+            signature: "()->i64",
+            permission: "clock.read",
+            needs_memory: false,
+        });
+    }
     specs
 }
 
@@ -179,7 +232,6 @@ fn http_entry_sig(ty: &ExternType) -> bool {
 }
 
 fn matches_import_signature(name: &str, ty: &ExternType) -> bool {
-    #[allow(unused_variables)]
     let Some(func) = ty.func() else {
         return false;
     };
@@ -190,6 +242,26 @@ fn matches_import_signature(name: &str, ty: &ExternType) -> bool {
         SECRET_MAC => {
             func.params()
                 == [
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I32,
+                ]
+                && func.results() == [ValType::I32]
+        }
+        #[cfg(feature = "secrets")]
+        SECRET_PASSWORD_HASH | SECRET_PASSWORD_VERIFY => {
+            func.params() == [ValType::I32, ValType::I32, ValType::I32, ValType::I32]
+                && func.results() == [ValType::I32]
+        }
+        #[cfg(feature = "secrets")]
+        SECRET_TOKEN_ISSUE => {
+            func.params()
+                == [
+                    ValType::I32,
+                    ValType::I32,
                     ValType::I32,
                     ValType::I32,
                     ValType::I32,
@@ -230,6 +302,10 @@ fn matches_import_signature(name: &str, ty: &ExternType) -> bool {
             func.params() == [ValType::I32, ValType::I32, ValType::I32]
                 && func.results() == [ValType::I32]
         }
+        IDENTITY_SUBJECT | IDENTITY_ROLES => {
+            func.params() == [ValType::I32, ValType::I32] && func.results() == [ValType::I32]
+        }
+        CLOCK_NOW_MS => func.params().is_empty() && func.results() == [ValType::I64],
         _ => false,
     }
 }

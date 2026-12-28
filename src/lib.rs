@@ -6,6 +6,7 @@ pub mod release;
 pub mod worker;
 
 pub mod abi;
+pub mod clock;
 pub mod delegation;
 pub mod flow;
 mod grant;
@@ -36,8 +37,8 @@ pub use grant::{Grant, Order, OrderStore};
 #[cfg(feature = "http")]
 pub use http::{HttpRequest, HttpResponse, HttpRunStats};
 pub use policy::{
-    FlowSourceSpec, HttpMethod, HttpRoutePolicy, MAX_HTTP_IO_BYTES, MAX_IO_BYTES, Manifest,
-    NetworkOperationPolicy, RecipientSpec,
+    FlowSourceSpec, HttpMethod, HttpRouteAuth, HttpRoutePolicy, MAX_HTTP_IO_BYTES, MAX_IO_BYTES,
+    Manifest, NetworkOperationPolicy, RecipientSpec, TokenIssuerPolicy,
 };
 pub use runtime::RunMetrics;
 
@@ -68,6 +69,26 @@ impl HostOps for GrantHost<'_> {
         self.0.secret_mac(op, msg)
     }
 
+    #[cfg(feature = "secrets")]
+    fn secret_password_hash(&mut self, password: &[u8]) -> Result<String> {
+        self.0.secret_password_hash(password)
+    }
+
+    #[cfg(feature = "secrets")]
+    fn secret_password_verify(&mut self, password: &[u8], stored_hash: &str) -> Result<bool> {
+        self.0.secret_password_verify(password, stored_hash)
+    }
+
+    #[cfg(feature = "secrets")]
+    fn secret_token_issue(
+        &mut self,
+        issuer: &str,
+        subject: &str,
+        roles_csv: &str,
+    ) -> Result<String> {
+        self.0.secret_token_issue(issuer, subject, roles_csv)
+    }
+
     #[cfg(feature = "network")]
     fn network_call(&mut self, op: &str, req: &[u8]) -> Result<Vec<u8>> {
         self.0.network_call(op, req)
@@ -87,6 +108,18 @@ impl HostOps for GrantHost<'_> {
     fn storage_delete(&mut self, key: &str) -> Result<bool> {
         self.0.storage_delete(key)
     }
+
+    fn identity_subject(&mut self) -> Result<Vec<u8>> {
+        self.0.identity_subject()
+    }
+
+    fn identity_roles(&mut self) -> Result<Vec<u8>> {
+        self.0.identity_roles()
+    }
+
+    fn clock_now_ms(&mut self) -> Result<i64> {
+        self.0.clock_now_ms()
+    }
 }
 
 #[cfg(feature = "http")]
@@ -105,6 +138,26 @@ impl HostOps for HttpGrantHost<'_> {
     #[cfg(feature = "secrets")]
     fn secret_mac(&mut self, op: &str, msg: &[u8]) -> Result<[u8; secret::MAC_BYTES]> {
         self.grant.secret_mac(op, msg)
+    }
+
+    #[cfg(feature = "secrets")]
+    fn secret_password_hash(&mut self, password: &[u8]) -> Result<String> {
+        self.grant.secret_password_hash(password)
+    }
+
+    #[cfg(feature = "secrets")]
+    fn secret_password_verify(&mut self, password: &[u8], stored_hash: &str) -> Result<bool> {
+        self.grant.secret_password_verify(password, stored_hash)
+    }
+
+    #[cfg(feature = "secrets")]
+    fn secret_token_issue(
+        &mut self,
+        issuer: &str,
+        subject: &str,
+        roles_csv: &str,
+    ) -> Result<String> {
+        self.grant.secret_token_issue(issuer, subject, roles_csv)
     }
 
     #[cfg(feature = "network")]
@@ -150,6 +203,18 @@ impl HostOps for HttpGrantHost<'_> {
     fn http_respond(&mut self, status: i32, body: Vec<u8>) -> Result<()> {
         self.grant.authorize_http_step()?;
         self.exchange.stage_response(status, body)
+    }
+
+    fn identity_subject(&mut self) -> Result<Vec<u8>> {
+        self.grant.identity_subject()
+    }
+
+    fn identity_roles(&mut self) -> Result<Vec<u8>> {
+        self.grant.identity_roles()
+    }
+
+    fn clock_now_ms(&mut self) -> Result<i64> {
+        self.grant.clock_now_ms()
     }
 }
 

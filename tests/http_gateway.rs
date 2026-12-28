@@ -345,6 +345,9 @@ fn trusted_http_gateway_serves_allowed_route_and_rejects_unlisted_route_without_
 
 #[test]
 fn blood_compiled_conduit_cms_serves_tags_route_end_to_end() {
+    use aegis::clock::FixedClock;
+    use aegis::secret::{MemorySecretBackend, SecretBackend};
+
     let Ok(wasm_path) = std::env::var("AEGIS_CONDUIT_WASM") else {
         return;
     };
@@ -354,8 +357,26 @@ fn blood_compiled_conduit_cms_serves_tags_route_end_to_end() {
     let wasm = Arc::new(std::fs::read(&wasm_path).expect("read compiled Blood wasm"));
     abi::validate(&policy, &wasm).expect("Blood Wasm must pass ABI v3 check");
 
+    let secrets = Arc::new(MemorySecretBackend::new());
+    secrets
+        .provision("conduit-tenant", "session", b"conduit-session-key".to_vec())
+        .unwrap();
+    let clock = Arc::new(FixedClock::new(1_700_000_000_000));
+    let valid_token = secrets
+        .issue_token(
+            "conduit-tenant",
+            "session",
+            "alice",
+            &["user".into()],
+            1_700_000_000_000,
+            3600,
+        )
+        .unwrap();
+
     let server_policy = Arc::clone(&policy);
     let server_wasm = Arc::clone(&wasm);
+    let server_secrets = Arc::clone(&secrets);
+    let server_clock = Arc::clone(&clock);
     let (tx, rx) = std::sync::mpsc::channel();
     let handle = thread::spawn(move || {
         let orders: [Order; 0] = [];
@@ -366,39 +387,70 @@ fn blood_compiled_conduit_cms_serves_tags_route_end_to_end() {
             &server_wasm,
             &orders,
         )
-        .unwrap();
+        .unwrap()
+        .with_secrets(server_secrets.as_ref())
+        .with_token_issuer("session")
+        .with_clock(server_clock.as_ref());
         let addr = server.local_addr().unwrap();
         tx.send(addr).unwrap();
-        let r1 = server.serve_one().unwrap();
-        let r2 = server.serve_one().unwrap();
-        (r1, r2)
+        let mut ran = Vec::new();
+        for _ in 0..4 {
+            ran.push(server.serve_one().unwrap());
+        }
+        ran
     });
 
     let addr = rx.recv().unwrap();
+    let send = |raw: String| -> String {
+        let mut s = TcpStream::connect(addr).unwrap();
+        s.write_all(raw.as_bytes()).unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        out
+    };
 
-    // GET /api/tags -> 200 OK {"tags":[]}
-    let mut s1 = TcpStream::connect(addr).unwrap();
-    s1.write_all(b"GET /api/tags HTTP/1.1\r\nHost: localhost\r\n\r\n")
-        .unwrap();
-    let mut resp1 = String::new();
-    s1.read_to_string(&mut resp1).unwrap();
+    // 1. GET /api/tags -> 200 OK {"tags":[]}
+    let resp1 = send("GET /api/tags HTTP/1.1\r\nHost: localhost\r\n\r\n".into());
     assert!(resp1.starts_with("HTTP/1.1 200 OK\r\n"), "got: {resp1}");
     let body1 = resp1.split("\r\n\r\n").nth(1).unwrap_or("");
-    let parsed: serde_json::Value = serde_json::from_str(body1).expect("valid JSON response");
-    assert_eq!(parsed, serde_json::json!({"tags": []}));
+    let parsed1: serde_json::Value = serde_json::from_str(body1).expect("valid JSON response");
+    assert_eq!(parsed1, serde_json::json!({"tags": []}));
 
-    // Unlisted route -> 404 Not Found without instantiating Blood Wasm
-    let mut s2 = TcpStream::connect(addr).unwrap();
-    s2.write_all(b"POST /api/tags HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n{}")
-        .unwrap();
-    let mut resp2 = String::new();
-    s2.read_to_string(&mut resp2).unwrap();
+    // 2. Unlisted route -> 404 Not Found without instantiating Blood Wasm
+    let resp2 =
+        send("POST /api/tags HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n{}".into());
     assert!(
         resp2.starts_with("HTTP/1.1 404 Not Found\r\n"),
         "got: {resp2}"
     );
 
-    let (ran_tags, ran_post) = handle.join().unwrap();
-    assert!(ran_tags);
-    assert!(!ran_post);
+    // 3. GET /api/user without auth -> 401 token missing without instantiating Blood Wasm
+    let resp3 = send("GET /api/user HTTP/1.1\r\nHost: localhost\r\n\r\n".into());
+    assert!(
+        resp3.starts_with("HTTP/1.1 401 Unauthorized\r\n"),
+        "got: {resp3}"
+    );
+    assert!(resp3.contains(r#"{"errors":{"token":["is missing"]}}"#));
+
+    // 4. GET /api/user with valid token -> 200 OK with Blood-assembled RealWorld user object & fresh verifiable token
+    let resp4 = send(format!(
+        "GET /api/user HTTP/1.1\r\nHost: localhost\r\nAuthorization: Token {valid_token}\r\n\r\n"
+    ));
+    assert!(resp4.starts_with("HTTP/1.1 200 OK\r\n"), "got: {resp4}");
+    let body4 = resp4.split("\r\n\r\n").nth(1).unwrap_or("");
+    let parsed4: serde_json::Value = serde_json::from_str(body4).expect("valid JSON user response");
+    let user = parsed4["user"].as_object().expect("user object");
+    assert_eq!(user.len(), 5);
+    assert_eq!(user["username"], "alice");
+    assert_eq!(user["email"], "alice@conduit.local");
+    assert!(user["bio"].is_null());
+    assert!(user["image"].is_null());
+    let reissued = user["token"].as_str().expect("reissued token");
+    let verified = secrets
+        .verify_token("conduit-tenant", "session", reissued, 1_700_000_001_000)
+        .expect("Blood-issued token must verify on host");
+    assert_eq!(verified.subject_id(), "alice");
+
+    let ran = handle.join().unwrap();
+    assert_eq!(ran, vec![true, false, false, true]);
 }

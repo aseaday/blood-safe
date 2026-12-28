@@ -44,8 +44,12 @@ fn generate(policy: &Manifest, out: &Path, allow_existing: bool) -> Result<()> {
     let mut symbols = vec![abi::entry_name(policy)];
     let mut imports = String::new();
     let specs = abi::import_specs(policy);
+    let mut secret_fns = Vec::new();
+    let mut network_fns = Vec::new();
     let mut storage_fns = Vec::new();
     let mut http_fns = Vec::new();
+    let mut identity_fns = Vec::new();
+    let mut clock_fns = Vec::new();
     for spec in &specs {
         match spec.name {
             #[cfg(feature = "orders")]
@@ -54,13 +58,28 @@ fn generate(policy: &Manifest, out: &Path, allow_existing: bool) -> Result<()> {
                 spec.name
             )),
             #[cfg(feature = "secrets")]
-            abi::SECRET_MAC => sdk.push_str(&format!(
-                "\nextern service Secret {{\n    fn mac(op: [u8], msg: [u8], mut out: [u8]) -> i32 = \"{}\";\n}}\n",
+            abi::SECRET_MAC => secret_fns.push(format!(
+                "    fn mac(op: [u8], msg: [u8], mut out: [u8]) -> i32 = \"{}\";",
+                spec.name
+            )),
+            #[cfg(feature = "secrets")]
+            abi::SECRET_PASSWORD_HASH => secret_fns.push(format!(
+                "    fn password_hash(password: [u8], mut out: [u8]) -> i32 = \"{}\";",
+                spec.name
+            )),
+            #[cfg(feature = "secrets")]
+            abi::SECRET_PASSWORD_VERIFY => secret_fns.push(format!(
+                "    fn password_verify(password: [u8], stored_hash: [u8]) -> i32 = \"{}\";",
+                spec.name
+            )),
+            #[cfg(feature = "secrets")]
+            abi::SECRET_TOKEN_ISSUE => secret_fns.push(format!(
+                "    fn token_issue(issuer: [u8], subject: [u8], roles: [u8], mut out: [u8]) -> i32 = \"{}\";",
                 spec.name
             )),
             #[cfg(feature = "network")]
-            abi::NET_CALL => sdk.push_str(&format!(
-                "\nextern service Network {{\n    fn call(op: [u8], req: [u8], mut out: [u8]) -> i32 = \"{}\";\n}}\n",
+            abi::NET_CALL => network_fns.push(format!(
+                "    fn call(op: [u8], req: [u8], mut out: [u8]) -> i32 = \"{}\";",
                 spec.name
             )),
             #[cfg(feature = "storage")]
@@ -103,11 +122,39 @@ fn generate(policy: &Manifest, out: &Path, allow_existing: bool) -> Result<()> {
                 "    fn respond(status: i32, body: [u8]) -> i32 = \"{}\";",
                 spec.name
             )),
+            abi::IDENTITY_SUBJECT => identity_fns.push(format!(
+                "    fn subject(mut out: [u8]) -> i32 = \"{}\";",
+                spec.name
+            )),
+            abi::IDENTITY_ROLES => identity_fns.push(format!(
+                "    fn roles(mut out: [u8]) -> i32 = \"{}\";",
+                spec.name
+            )),
+            abi::CLOCK_NOW_MS => clock_fns.push(format!(
+                "    fn now_ms() -> i64 = \"{}\";",
+                spec.name
+            )),
             _ => anyhow::bail!("unsupported SDK import {}", spec.name),
         }
         imports.push_str(spec.name);
         imports.push('\n');
         symbols.push(spec.name);
+    }
+    if !secret_fns.is_empty() {
+        sdk.push_str("\nextern service Secret {\n");
+        for line in secret_fns {
+            sdk.push_str(&line);
+            sdk.push('\n');
+        }
+        sdk.push_str("}\n");
+    }
+    if !network_fns.is_empty() {
+        sdk.push_str("\nextern service Network {\n");
+        for line in network_fns {
+            sdk.push_str(&line);
+            sdk.push('\n');
+        }
+        sdk.push_str("}\n");
     }
     if !storage_fns.is_empty() {
         sdk.push_str("\nextern service Storage {\n");
@@ -120,6 +167,22 @@ fn generate(policy: &Manifest, out: &Path, allow_existing: bool) -> Result<()> {
     if !http_fns.is_empty() {
         sdk.push_str("\nextern service Http {\n");
         for line in http_fns {
+            sdk.push_str(&line);
+            sdk.push('\n');
+        }
+        sdk.push_str("}\n");
+    }
+    if !identity_fns.is_empty() {
+        sdk.push_str("\nextern service Identity {\n");
+        for line in identity_fns {
+            sdk.push_str(&line);
+            sdk.push('\n');
+        }
+        sdk.push_str("}\n");
+    }
+    if !clock_fns.is_empty() {
+        sdk.push_str("\nextern service Clock {\n");
+        for line in clock_fns {
             sdk.push_str(&line);
             sdk.push('\n');
         }

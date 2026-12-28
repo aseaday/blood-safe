@@ -1,6 +1,7 @@
 use crate::Manifest;
+use crate::clock::{ClockBackend, SystemClock, coarsen_ms};
 use crate::flow::Source as FlowSource;
-use crate::identity::{SessionContext, SessionVerifier};
+use crate::identity::{SessionContext, SessionVerifier, SubjectContext};
 #[cfg(feature = "network")]
 use crate::network::{NetworkBackend, NetworkCallRecord};
 #[cfg(any(feature = "secrets", feature = "network"))]
@@ -36,6 +37,8 @@ pub struct Grant<'a> {
     tenant: &'a str,
     orders: Source<'a>,
     session: Option<(SessionContext, &'a dyn SessionVerifier)>,
+    subject: Option<SubjectContext>,
+    clock: Option<&'a dyn ClockBackend>,
     #[cfg(feature = "secrets")]
     secrets: Option<&'a dyn SecretBackend>,
     #[cfg(feature = "network")]
@@ -79,6 +82,18 @@ impl<'a> Grant<'a> {
         Ok(self)
     }
 
+    /// Bind an immutable host-authenticated subject and roles within the grant's tenant.
+    pub fn with_subject(mut self, subject: SubjectContext) -> Self {
+        self.subject = Some(subject);
+        self
+    }
+
+    /// Bind a trusted clock backend (used by `clock_now_ms` and token issuance).
+    pub fn with_clock(mut self, clock: &'a dyn ClockBackend) -> Self {
+        self.clock = Some(clock);
+        self
+    }
+
     #[cfg(feature = "secrets")]
     pub fn with_secrets(mut self, secrets: &'a dyn SecretBackend) -> Self {
         self.secrets = Some(secrets);
@@ -106,6 +121,8 @@ impl<'a> Grant<'a> {
             tenant,
             orders,
             session: None,
+            subject: None,
+            clock: None,
             #[cfg(feature = "secrets")]
             secrets: None,
             #[cfg(feature = "network")]
@@ -123,6 +140,10 @@ impl<'a> Grant<'a> {
 
     pub fn tenant(&self) -> &str {
         self.tenant
+    }
+
+    pub fn subject(&self) -> Option<&SubjectContext> {
+        self.subject.as_ref()
     }
 
     pub fn host_calls_used(&self) -> u32 {
@@ -333,5 +354,134 @@ impl<'a> Grant<'a> {
         let removed = backend.delete(self.tenant, key)?;
         self.time_left()?;
         Ok(removed)
+    }
+
+    pub fn identity_subject(&self) -> Result<Vec<u8>> {
+        self.time_left()?;
+        ensure!(
+            self.policy.identity_read_subject(),
+            "identity.subject denied"
+        );
+        self.reserve_host_call()?;
+        let bytes = self
+            .subject
+            .as_ref()
+            .map(|s| s.subject_id().as_bytes().to_vec())
+            .unwrap_or_default();
+        self.time_left()?;
+        Ok(bytes)
+    }
+
+    pub fn identity_roles(&self) -> Result<Vec<u8>> {
+        self.time_left()?;
+        ensure!(self.policy.identity_read_roles(), "identity.roles denied");
+        self.reserve_host_call()?;
+        let bytes = self
+            .subject
+            .as_ref()
+            .map(|s| s.roles_csv().into_bytes())
+            .unwrap_or_default();
+        self.time_left()?;
+        Ok(bytes)
+    }
+
+    pub fn clock_now_ms(&self) -> Result<i64> {
+        self.time_left()?;
+        ensure!(self.policy.uses_clock(), "clock.read denied");
+        self.reserve_host_call()?;
+        let raw = match self.clock {
+            Some(c) => c.now_ms()?,
+            None => SystemClock.now_ms()?,
+        };
+        let coarsened = coarsen_ms(raw, self.policy.clock_resolution_ms())?;
+        self.time_left()?;
+        Ok(coarsened)
+    }
+
+    #[cfg(feature = "secrets")]
+    pub fn secret_password_hash(&self, password: &[u8]) -> Result<String> {
+        self.time_left()?;
+        ensure!(
+            self.policy.secrets_password_auth(),
+            "secrets.password denied"
+        );
+        ensure!(password.len() <= MAX_IO_BYTES, "password too large");
+        let backend = self
+            .secrets
+            .ok_or_else(|| anyhow::anyhow!("secret backend unavailable"))?;
+        self.reserve_host_call()?;
+        self.record_source(FlowSource::SecretDerived {
+            tenant: self.tenant.to_owned(),
+            operation: "password_auth".into(),
+        });
+        let hashed = backend.hash_password(self.tenant, password)?;
+        self.time_left()?;
+        Ok(hashed)
+    }
+
+    #[cfg(feature = "secrets")]
+    pub fn secret_password_verify(&self, password: &[u8], stored_hash: &str) -> Result<bool> {
+        self.time_left()?;
+        ensure!(
+            self.policy.secrets_password_auth(),
+            "secrets.password denied"
+        );
+        ensure!(password.len() <= MAX_IO_BYTES, "password too large");
+        ensure!(stored_hash.len() <= MAX_IO_BYTES, "stored hash too large");
+        let backend = self
+            .secrets
+            .ok_or_else(|| anyhow::anyhow!("secret backend unavailable"))?;
+        self.reserve_host_call()?;
+        self.record_source(FlowSource::SecretDerived {
+            tenant: self.tenant.to_owned(),
+            operation: "password_auth".into(),
+        });
+        let ok = backend.verify_password(self.tenant, password, stored_hash)?;
+        self.time_left()?;
+        Ok(ok)
+    }
+
+    #[cfg(feature = "secrets")]
+    pub fn secret_token_issue(
+        &self,
+        issuer_name: &str,
+        subject: &str,
+        roles_csv: &str,
+    ) -> Result<String> {
+        self.time_left()?;
+        let issuer = self
+            .policy
+            .token_issuer(issuer_name)
+            .ok_or_else(|| anyhow::anyhow!("secrets.token issuer denied"))?;
+        let roles: Vec<String> = if roles_csv.trim().is_empty() {
+            Vec::new()
+        } else {
+            roles_csv.split(',').map(|s| s.trim().to_owned()).collect()
+        };
+        for role in &roles {
+            ensure!(issuer.allows_role(role), "secrets.token role denied");
+        }
+        let backend = self
+            .secrets
+            .ok_or_else(|| anyhow::anyhow!("secret backend unavailable"))?;
+        let now_ms = match self.clock {
+            Some(c) => c.now_ms()?,
+            None => SystemClock.now_ms()?,
+        };
+        self.reserve_host_call()?;
+        self.record_source(FlowSource::SecretDerived {
+            tenant: self.tenant.to_owned(),
+            operation: format!("token_issue:{issuer_name}"),
+        });
+        let token = backend.issue_token(
+            self.tenant,
+            issuer_name,
+            subject,
+            &roles,
+            now_ms,
+            issuer.ttl_seconds,
+        )?;
+        self.time_left()?;
+        Ok(token)
     }
 }

@@ -137,7 +137,10 @@ pub mod gateway {
     //! Enforces header bounds, route allowlist, and request body limits before instantiating Wasm.
 
     use super::{HttpRequest, HttpResponse, MAX_HTTP_PATH_BYTES, MAX_HTTP_QUERY_BYTES};
-    use crate::policy::{HttpMethod, MAX_HTTP_IO_BYTES};
+    use crate::clock::{ClockBackend, SystemClock};
+    use crate::policy::{HttpMethod, HttpRouteAuth, MAX_HTTP_IO_BYTES};
+    #[cfg(feature = "secrets")]
+    use crate::secret::SecretBackend;
     use crate::{Grant, Manifest, Order};
     use anyhow::{Result, bail, ensure};
     use std::io::{BufRead, BufReader, Read, Write};
@@ -157,6 +160,7 @@ pub mod gateway {
             403 => "Forbidden",
             404 => "Not Found",
             405 => "Method Not Allowed",
+            409 => "Conflict",
             413 => "Payload Too Large",
             422 => "Unprocessable Entity",
             500 => "Internal Server Error",
@@ -179,9 +183,26 @@ pub mod gateway {
         Ok(())
     }
 
+    struct ParsedHttpRequest {
+        request: HttpRequest,
+        auth_token: Option<String>,
+    }
+
     enum ParseOutcome {
-        Request(HttpRequest),
+        Request(ParsedHttpRequest),
         Reject(u16, &'static str),
+    }
+
+    fn parse_auth_header(value: &str) -> Option<String> {
+        let trimmed = value.trim();
+        let (scheme, token) = trimmed.split_once(' ')?;
+        if scheme.eq_ignore_ascii_case("Token") || scheme.eq_ignore_ascii_case("Bearer") {
+            let tok = token.trim();
+            if !tok.is_empty() && tok.len() <= 2048 {
+                return Some(tok.to_owned());
+            }
+        }
+        None
     }
 
     fn parse_http_request(stream: &mut TcpStream, max_body_bytes: usize) -> Result<ParseOutcome> {
@@ -221,6 +242,7 @@ pub mod gateway {
 
         let mut content_length: usize = 0;
         let mut saw_content_length = false;
+        let mut auth_token: Option<String> = None;
         let mut header_count = 0usize;
 
         loop {
@@ -247,6 +269,9 @@ pub mod gateway {
             if name.eq_ignore_ascii_case("transfer-encoding") {
                 return Ok(ParseOutcome::Reject(400, "chunked transfer unsupported"));
             }
+            if name.eq_ignore_ascii_case("authorization") {
+                auth_token = parse_auth_header(value);
+            }
             if name.eq_ignore_ascii_case("content-length") {
                 if saw_content_length {
                     return Ok(ParseOutcome::Reject(400, "duplicate content-length"));
@@ -268,7 +293,10 @@ pub mod gateway {
         }
 
         match HttpRequest::new(method, path, query, body) {
-            Ok(req) => Ok(ParseOutcome::Request(req)),
+            Ok(request) => Ok(ParseOutcome::Request(ParsedHttpRequest {
+                request,
+                auth_token,
+            })),
             Err(_) => Ok(ParseOutcome::Reject(400, "invalid request target")),
         }
     }
@@ -280,6 +308,11 @@ pub mod gateway {
         tenant: &'a str,
         wasm: &'a [u8],
         orders: &'a [Order],
+        #[cfg(feature = "secrets")]
+        secrets: Option<&'a dyn SecretBackend>,
+        #[cfg(feature = "secrets")]
+        token_issuer: Option<&'a str>,
+        clock: Option<&'a dyn ClockBackend>,
     }
 
     impl<'a> HttpGatewayServer<'a> {
@@ -303,7 +336,29 @@ pub mod gateway {
                 tenant,
                 wasm,
                 orders,
+                #[cfg(feature = "secrets")]
+                secrets: None,
+                #[cfg(feature = "secrets")]
+                token_issuer: None,
+                clock: None,
             })
+        }
+
+        #[cfg(feature = "secrets")]
+        pub fn with_secrets(mut self, secrets: &'a dyn SecretBackend) -> Self {
+            self.secrets = Some(secrets);
+            self
+        }
+
+        #[cfg(feature = "secrets")]
+        pub fn with_token_issuer(mut self, issuer: &'a str) -> Self {
+            self.token_issuer = Some(issuer);
+            self
+        }
+
+        pub fn with_clock(mut self, clock: &'a dyn ClockBackend) -> Self {
+            self.clock = Some(clock);
+            self
         }
 
         pub fn local_addr(&self) -> Result<SocketAddr> {
@@ -317,8 +372,11 @@ pub mod gateway {
             let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
             let parsed = parse_http_request(&mut stream, self.policy.http_max_request_bytes())?;
-            let req = match parsed {
-                ParseOutcome::Request(req) => req,
+            let ParsedHttpRequest {
+                request: req,
+                auth_token,
+            } = match parsed {
+                ParseOutcome::Request(parsed) => parsed,
                 ParseOutcome::Reject(status, msg) => {
                     let body = format!("{{\"error\":\"{msg}\"}}").into_bytes();
                     let _ = write_http_response(&mut stream, &HttpResponse { status, body });
@@ -326,16 +384,115 @@ pub mod gateway {
                 }
             };
 
-            if !self.policy.http_allows(req.method, &req.path) {
+            let Some(route) = self.policy.http_route_policy(req.method, &req.path) else {
                 let resp = HttpResponse {
                     status: 404,
                     body: br#"{"error":"route_not_allowed"}"#.to_vec(),
                 };
                 let _ = write_http_response(&mut stream, &resp);
                 return Ok(false);
+            };
+
+            let mut subject = None;
+            match route.auth {
+                HttpRouteAuth::Public => {}
+                HttpRouteAuth::Required => {
+                    let Some(tok) = auth_token.as_deref() else {
+                        let resp = HttpResponse {
+                            status: 401,
+                            body: br#"{"errors":{"token":["is missing"]}}"#.to_vec(),
+                        };
+                        let _ = write_http_response(&mut stream, &resp);
+                        return Ok(false);
+                    };
+                    #[cfg(feature = "secrets")]
+                    {
+                        let now_ms = match self.clock {
+                            Some(c) => c.now_ms()?,
+                            None => SystemClock.now_ms()?,
+                        };
+                        let verified = self
+                            .secrets
+                            .zip(self.token_issuer)
+                            .ok_or_else(|| anyhow::anyhow!("auth backend unavailable"))
+                            .and_then(|(s, issuer)| {
+                                s.verify_token(self.tenant, issuer, tok, now_ms)
+                            });
+                        match verified {
+                            Ok(ctx) => subject = Some(ctx),
+                            Err(_) => {
+                                let resp = HttpResponse {
+                                    status: 401,
+                                    body: br#"{"errors":{"token":["is invalid"]}}"#.to_vec(),
+                                };
+                                let _ = write_http_response(&mut stream, &resp);
+                                return Ok(false);
+                            }
+                        }
+                    }
+                    #[cfg(not(feature = "secrets"))]
+                    {
+                        let _ = tok;
+                        let resp = HttpResponse {
+                            status: 401,
+                            body: br#"{"errors":{"token":["is invalid"]}}"#.to_vec(),
+                        };
+                        let _ = write_http_response(&mut stream, &resp);
+                        return Ok(false);
+                    }
+                }
+                HttpRouteAuth::Optional => {
+                    if let Some(tok) = auth_token.as_deref() {
+                        #[cfg(feature = "secrets")]
+                        {
+                            let now_ms = match self.clock {
+                                Some(c) => c.now_ms()?,
+                                None => SystemClock.now_ms()?,
+                            };
+                            let verified = self
+                                .secrets
+                                .zip(self.token_issuer)
+                                .ok_or_else(|| anyhow::anyhow!("auth backend unavailable"))
+                                .and_then(|(s, issuer)| {
+                                    s.verify_token(self.tenant, issuer, tok, now_ms)
+                                });
+                            match verified {
+                                Ok(ctx) => subject = Some(ctx),
+                                Err(_) => {
+                                    let resp = HttpResponse {
+                                        status: 401,
+                                        body: br#"{"errors":{"token":["is invalid"]}}"#.to_vec(),
+                                    };
+                                    let _ = write_http_response(&mut stream, &resp);
+                                    return Ok(false);
+                                }
+                            }
+                        }
+                        #[cfg(not(feature = "secrets"))]
+                        {
+                            let _ = tok;
+                            let resp = HttpResponse {
+                                status: 401,
+                                body: br#"{"errors":{"token":["is invalid"]}}"#.to_vec(),
+                            };
+                            let _ = write_http_response(&mut stream, &resp);
+                            return Ok(false);
+                        }
+                    }
+                }
             }
 
-            let grant = Grant::new(self.policy, self.tenant, self.orders)?;
+            let mut grant = Grant::new(self.policy, self.tenant, self.orders)?;
+            if let Some(ctx) = subject {
+                grant = grant.with_subject(ctx);
+            }
+            if let Some(clock) = self.clock {
+                grant = grant.with_clock(clock);
+            }
+            #[cfg(feature = "secrets")]
+            if let Some(secrets) = self.secrets {
+                grant = grant.with_secrets(secrets);
+            }
             match grant.handle_http(self.wasm, req) {
                 Ok(stats) => {
                     write_http_response(&mut stream, &stats.response)?;

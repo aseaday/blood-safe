@@ -14,8 +14,23 @@ pub fn eq_prefix(buf: [u8], len: i32, expected: [u8]) -> bool {
     true
 }
 
+pub fn append_bytes(mut dst: [u8], pos: u64, src: [u8], src_len: u64) -> u64 {
+    let i: u64 = 0
+    let cur: u64 = pos
+    while i < src_len && i < src.len() && cur < dst.len() {
+        dst[cur] = src[i]
+        cur = cur + 1
+        i = i + 1
+    }
+    cur
+}
+
+pub fn append_lit(mut dst: [u8], pos: u64, lit: [u8]) -> u64 {
+    append_bytes(mut dst, pos, lit, lit.len())
+}
+
 @export("handle")
-pub fn handle() -> i32 needs { Http } {
+pub fn handle() -> i32 needs { Http, Identity, Clock, Secret } {
     let method_buf: [u8; 16] = [0; 16]
     let mlen = Http.method(mut method_buf)
     let path_buf: [u8; 256] = [0; 256]
@@ -23,6 +38,36 @@ pub fn handle() -> i32 needs { Http } {
 
     if eq_prefix(method_buf, mlen, b"GET") && eq_prefix(path_buf, plen, b"/api/tags") {
         let _ = Http.respond(200, b"{\"tags\":[]}")
+        return 0
+    }
+
+    if eq_prefix(method_buf, mlen, b"GET") && eq_prefix(path_buf, plen, b"/api/user") {
+        let _now = Clock.now_ms()
+        let subj_buf: [u8; 128] = [0; 128]
+        let slen = Identity.subject(mut subj_buf)
+        if slen <= 0 {
+            let _ = Http.respond(401, b"{\"errors\":{\"token\":[\"is missing\"]}}")
+            return 0
+        }
+        let slen_u: u64 = slen.to_u64()
+        let tok_buf: [u8; 512] = [0; 512]
+        let tlen = Secret.token_issue(b"session", subj_buf[0..slen_u], b"user", mut tok_buf)
+        if tlen <= 0 {
+            return 1
+        }
+        let tlen_u: u64 = tlen.to_u64()
+
+        let out: [u8; 1024] = [0; 1024]
+        let pos: u64 = 0
+        pos = append_lit(mut out, pos, b"{\"user\":{\"email\":\"")
+        pos = append_bytes(mut out, pos, subj_buf, slen_u)
+        pos = append_lit(mut out, pos, b"@conduit.local\",\"token\":\"")
+        pos = append_bytes(mut out, pos, tok_buf, tlen_u)
+        pos = append_lit(mut out, pos, b"\",\"username\":\"")
+        pos = append_bytes(mut out, pos, subj_buf, slen_u)
+        pos = append_lit(mut out, pos, b"\",\"bio\":null,\"image\":null}}")
+
+        let _ = Http.respond(200, out[0..pos])
         return 0
     }
 
@@ -38,4 +83,14 @@ test "eq_prefix matches exact HTTP method and path" {
     assert !eq_prefix(get_bytes, 3, b"POST")
     assert eq_prefix(b"/api/tags", 9, b"/api/tags")
     assert !eq_prefix(b"/api/tags", 8, b"/api/tags")
+}
+
+test "append_lit and append_bytes assemble JSON payload" {
+    let out: [u8; 32] = [0; 32]
+    let pos: u64 = 0
+    pos = append_lit(mut out, pos, b"{\"u\":\"")
+    pos = append_bytes(mut out, pos, b"alice", 5)
+    pos = append_lit(mut out, pos, b"\"}")
+    assert pos == 13
+    assert eq_prefix(out, 13, b"{\"u\":\"alice\"}")
 }

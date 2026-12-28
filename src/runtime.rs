@@ -12,6 +12,23 @@ pub(crate) trait HostOps {
     fn read_order(&mut self, id: i32) -> Result<i64>;
     #[cfg(feature = "secrets")]
     fn secret_mac(&mut self, op: &str, msg: &[u8]) -> Result<[u8; MAC_BYTES]>;
+    #[cfg(feature = "secrets")]
+    fn secret_password_hash(&mut self, _password: &[u8]) -> Result<String> {
+        anyhow::bail!("password auth unavailable")
+    }
+    #[cfg(feature = "secrets")]
+    fn secret_password_verify(&mut self, _password: &[u8], _stored_hash: &str) -> Result<bool> {
+        anyhow::bail!("password auth unavailable")
+    }
+    #[cfg(feature = "secrets")]
+    fn secret_token_issue(
+        &mut self,
+        _issuer: &str,
+        _subject: &str,
+        _roles_csv: &str,
+    ) -> Result<String> {
+        anyhow::bail!("token issuer unavailable")
+    }
     #[cfg(feature = "network")]
     fn network_call(&mut self, op: &str, req: &[u8]) -> Result<Vec<u8>>;
     #[cfg(feature = "storage")]
@@ -40,25 +57,19 @@ pub(crate) trait HostOps {
     fn http_respond(&mut self, _status: i32, _body: Vec<u8>) -> Result<()> {
         anyhow::bail!("http gateway unavailable")
     }
+    fn identity_subject(&mut self) -> Result<Vec<u8>> {
+        anyhow::bail!("identity unavailable")
+    }
+    fn identity_roles(&mut self) -> Result<Vec<u8>> {
+        anyhow::bail!("identity unavailable")
+    }
+    fn clock_now_ms(&mut self) -> Result<i64> {
+        anyhow::bail!("clock unavailable")
+    }
 }
 
 struct Session<H> {
-    #[cfg(any(
-        feature = "orders",
-        feature = "secrets",
-        feature = "network",
-        feature = "storage",
-        feature = "http"
-    ))]
     host: H,
-    #[cfg(not(any(
-        feature = "orders",
-        feature = "secrets",
-        feature = "network",
-        feature = "storage",
-        feature = "http"
-    )))]
-    marker: std::marker::PhantomData<H>,
     limits: StoreLimits,
 }
 
@@ -115,12 +126,6 @@ fn read_guest_str<H>(
     String::from_utf8(bytes).map_err(|_| wasmi::Error::new("invalid utf-8 guest string"))
 }
 
-#[cfg(any(
-    feature = "secrets",
-    feature = "network",
-    feature = "storage",
-    feature = "http"
-))]
 fn write_guest_bytes_bounded<H>(
     caller: &mut wasmi::Caller<'_, Session<H>>,
     ptr: i32,
@@ -192,46 +197,10 @@ fn instantiate<H: HostOps>(
         .table_elements(4096)
         .trap_on_grow_failure(true)
         .build();
-    #[cfg(any(
-        feature = "orders",
-        feature = "secrets",
-        feature = "network",
-        feature = "storage",
-        feature = "http"
-    ))]
     let state = Session { host, limits };
-    #[cfg(not(any(
-        feature = "orders",
-        feature = "secrets",
-        feature = "network",
-        feature = "storage",
-        feature = "http"
-    )))]
-    let state = {
-        drop(host);
-        Session::<H> {
-            marker: std::marker::PhantomData,
-            limits,
-        }
-    };
     let mut store = Store::new(&engine, state);
     store.limiter(|state| &mut state.limits);
     store.set_fuel(budget.fuel)?;
-    #[cfg(not(any(
-        feature = "orders",
-        feature = "secrets",
-        feature = "network",
-        feature = "storage",
-        feature = "http"
-    )))]
-    let linker = Linker::new(&engine);
-    #[cfg(any(
-        feature = "orders",
-        feature = "secrets",
-        feature = "network",
-        feature = "storage",
-        feature = "http"
-    ))]
     let mut linker = Linker::new(&engine);
 
     #[cfg(feature = "orders")]
@@ -250,7 +219,7 @@ fn instantiate<H: HostOps>(
     }
 
     #[cfg(feature = "secrets")]
-    if policy.uses_secrets() {
+    if policy.uses_secret_mac() {
         linker.func_wrap(
             crate::abi::HOST,
             crate::abi::SECRET_MAC,
@@ -269,6 +238,72 @@ fn instantiate<H: HostOps>(
                     .secret_mac(&op, &msg)
                     .map_err(|e| wasmi::Error::new(e.to_string()))?;
                 write_guest_bytes(&mut caller, out_ptr, out_cap, &tag)
+            },
+        )?;
+    }
+
+    #[cfg(feature = "secrets")]
+    if policy.secrets_password_auth() {
+        linker.func_wrap(
+            crate::abi::HOST,
+            crate::abi::SECRET_PASSWORD_HASH,
+            |mut caller: wasmi::Caller<'_, Session<H>>,
+             pw_ptr: i32,
+             pw_len: i32,
+             out_ptr: i32,
+             out_cap: i32| {
+                let pw = read_guest_bytes(&caller, pw_ptr, pw_len)?;
+                let hashed = caller
+                    .data_mut()
+                    .host
+                    .secret_password_hash(&pw)
+                    .map_err(|e| wasmi::Error::new(e.to_string()))?;
+                write_guest_bytes(&mut caller, out_ptr, out_cap, hashed.as_bytes())
+            },
+        )?;
+        linker.func_wrap(
+            crate::abi::HOST,
+            crate::abi::SECRET_PASSWORD_VERIFY,
+            |mut caller: wasmi::Caller<'_, Session<H>>,
+             pw_ptr: i32,
+             pw_len: i32,
+             hash_ptr: i32,
+             hash_len: i32| {
+                let pw = read_guest_bytes(&caller, pw_ptr, pw_len)?;
+                let stored_hash = read_guest_str(&caller, hash_ptr, hash_len)?;
+                let matched = caller
+                    .data_mut()
+                    .host
+                    .secret_password_verify(&pw, &stored_hash)
+                    .map_err(|e| wasmi::Error::new(e.to_string()))?;
+                Ok(i32::from(matched))
+            },
+        )?;
+    }
+
+    #[cfg(feature = "secrets")]
+    if policy.uses_token_issuers() {
+        linker.func_wrap(
+            crate::abi::HOST,
+            crate::abi::SECRET_TOKEN_ISSUE,
+            |mut caller: wasmi::Caller<'_, Session<H>>,
+             issuer_ptr: i32,
+             issuer_len: i32,
+             subj_ptr: i32,
+             subj_len: i32,
+             roles_ptr: i32,
+             roles_len: i32,
+             out_ptr: i32,
+             out_cap: i32| {
+                let issuer = read_guest_str(&caller, issuer_ptr, issuer_len)?;
+                let subject = read_guest_str(&caller, subj_ptr, subj_len)?;
+                let roles_csv = read_guest_str(&caller, roles_ptr, roles_len)?;
+                let token = caller
+                    .data_mut()
+                    .host
+                    .secret_token_issue(&issuer, &subject, &roles_csv)
+                    .map_err(|e| wasmi::Error::new(e.to_string()))?;
+                write_guest_bytes(&mut caller, out_ptr, out_cap, token.as_bytes())
             },
         )?;
     }
@@ -432,6 +467,62 @@ fn instantiate<H: HostOps>(
                     .http_respond(status, body)
                     .map_err(|e| wasmi::Error::new(e.to_string()))?;
                 Ok(0_i32)
+            },
+        )?;
+    }
+
+    if policy.identity_read_subject() {
+        linker.func_wrap(
+            crate::abi::HOST,
+            crate::abi::IDENTITY_SUBJECT,
+            |mut caller: wasmi::Caller<'_, Session<H>>, out_ptr: i32, out_cap: i32| {
+                let bytes = caller
+                    .data_mut()
+                    .host
+                    .identity_subject()
+                    .map_err(|e| wasmi::Error::new(e.to_string()))?;
+                write_guest_bytes_bounded(
+                    &mut caller,
+                    out_ptr,
+                    out_cap,
+                    &bytes,
+                    crate::policy::MAX_IO_BYTES,
+                )
+            },
+        )?;
+    }
+
+    if policy.identity_read_roles() {
+        linker.func_wrap(
+            crate::abi::HOST,
+            crate::abi::IDENTITY_ROLES,
+            |mut caller: wasmi::Caller<'_, Session<H>>, out_ptr: i32, out_cap: i32| {
+                let bytes = caller
+                    .data_mut()
+                    .host
+                    .identity_roles()
+                    .map_err(|e| wasmi::Error::new(e.to_string()))?;
+                write_guest_bytes_bounded(
+                    &mut caller,
+                    out_ptr,
+                    out_cap,
+                    &bytes,
+                    crate::policy::MAX_IO_BYTES,
+                )
+            },
+        )?;
+    }
+
+    if policy.uses_clock() {
+        linker.func_wrap(
+            crate::abi::HOST,
+            crate::abi::CLOCK_NOW_MS,
+            |mut caller: wasmi::Caller<'_, Session<H>>| {
+                caller
+                    .data_mut()
+                    .host
+                    .clock_now_ms()
+                    .map_err(|e| wasmi::Error::new(e.to_string()))
             },
         )?;
     }

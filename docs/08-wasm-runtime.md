@@ -16,6 +16,10 @@
 | 条件导入（ABI v2） | `env.aegis_storage_delete` | `(i32,i32) → i32` | 租户逻辑键 → 删除对象并释放配额，返回 1 或 0 |
 | 条件导入（ABI v3） | `env.aegis_http_method` / `path` / `query` / `body` | `(i32,i32) → i32` | 拉取经路由白名单与体积校验的只读请求字段（上限 `max_request_bytes` ≤ 64 KiB） |
 | 条件导入（ABI v3） | `env.aegis_http_respond` | `(i32,i32,i32) → i32` | 一次性暂存状态码（200–599）与响应体（上限 `max_response_bytes` ≤ 64 KiB）；重复提交或越界即 trap |
+| 条件导入（ADR 0009） | `env.aegis_identity_subject` / `roles` | `(i32,i32) → i32` | 只读获取可信宿主绑定的已认证主体 ID 或逗号分隔角色列表（匿名返回 `0`） |
+| 条件导入（ADR 0009） | `env.aegis_clock_now_ms` | `() → i64` | 返回按 `resolution_ms`（≥ 100 ms）向下取整的粗粒度时间戳 |
+| 条件导入（ADR 0009） | `env.aegis_secret_password_hash` / `verify` | `(i32,i32,i32,i32) → i32` | 宿主侧租户隔离加盐 PBKDF2-HMAC-SHA256 哈希与常量时间校验（原始 pepper 不出宿主） |
+| 条件导入（ADR 0009） | `env.aegis_secret_token_issue` | `(i32,i32,i32,i32,i32,i32,i32,i32) → i32` | 按策略 `allowed_roles` 与 `ttl_seconds` 签发租户隔离 HMAC-SHA256 会话令牌 |
 
 [ABI 校验器](../src/abi.rs)不禁止全部额外导出，但不向它们授予新权限。只允许指定名称与签名的导入。没有 WASI、直接文件、网络、环境变量、任意 SQL 或原始密钥接口。客体可以自行调用其内部函数，不能依据构造函数恰好执行一次来维护安全状态。
 

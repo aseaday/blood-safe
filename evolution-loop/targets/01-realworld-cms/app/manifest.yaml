@@ -4,10 +4,25 @@ capabilities:
     routes:
       - method: GET
         path: "/api/tags"
+        auth: public
+      - method: GET
+        path: "/api/user"
+        auth: required
     max_request_bytes: 4096
     max_response_bytes: 4096
+  identity:
+    read: [subject, roles]
+  clock:
+    resolution_ms: 1000
+  secrets:
+    password_auth: true
+    token_issuers:
+      - name: session
+        ttl_seconds: 3600
+        allowed_roles: [user]
+    isolation: tenant
   compute:
     memory_pages: 128
     fuel: 300000
-    host_calls: 16
+    host_calls: 24
     timeout_ms: 2000

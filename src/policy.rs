@@ -39,6 +39,8 @@ struct Capabilities {
     network: Option<RawNetwork>,
     storage: Option<RawStorage>,
     http: Option<RawHttp>,
+    identity: Option<RawIdentity>,
+    clock: Option<RawClock>,
     pub(crate) compute: Budget,
 }
 
@@ -66,11 +68,73 @@ enum Isolation {
     Tenant,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawTokenIssuer {
+    name: String,
+    ttl_seconds: u64,
+    allowed_roles: Vec<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TokenIssuerPolicy {
+    pub name: String,
+    pub ttl_seconds: u64,
+    pub allowed_roles: Vec<String>,
+}
+
+impl TokenIssuerPolicy {
+    pub fn allows_role(&self, role: &str) -> bool {
+        self.allowed_roles.iter().any(|r| r == role)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawSecrets {
+    #[serde(default)]
     operations: Vec<String>,
+    #[serde(default)]
+    password_auth: bool,
+    #[serde(default)]
+    token_issuers: Vec<RawTokenIssuer>,
     isolation: Isolation,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum IdentityField {
+    Subject,
+    Roles,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawIdentity {
+    read: Vec<IdentityField>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct IdentityPolicy {
+    pub(crate) read_subject: bool,
+    pub(crate) read_roles: bool,
+}
+
+fn default_clock_resolution_ms() -> u64 {
+    1000
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawClock {
+    #[serde(default = "default_clock_resolution_ms")]
+    resolution_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ClockPolicy {
+    pub(crate) enabled: bool,
+    pub(crate) resolution_ms: u64,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -169,11 +233,22 @@ impl HttpMethod {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum HttpRouteAuth {
+    #[default]
+    Public,
+    Optional,
+    Required,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawHttpRoute {
     method: HttpMethod,
     path: String,
+    #[serde(default)]
+    auth: HttpRouteAuth,
 }
 
 fn default_http_io_bytes() -> usize {
@@ -194,6 +269,7 @@ struct RawHttp {
 pub struct HttpRoutePolicy {
     pub method: HttpMethod,
     pub path: String,
+    pub auth: HttpRouteAuth,
 }
 
 impl HttpRoutePolicy {
@@ -314,6 +390,8 @@ impl NetworkOperationPolicy {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SecretsPolicy {
     pub(crate) operations: BTreeSet<String>,
+    pub(crate) password_auth: bool,
+    pub(crate) token_issuers: Vec<TokenIssuerPolicy>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -363,6 +441,8 @@ pub struct Manifest {
     pub(crate) network: NetworkPolicy,
     pub(crate) storage: StoragePolicy,
     pub(crate) http: HttpPolicy,
+    pub(crate) identity: IdentityPolicy,
+    pub(crate) clock: ClockPolicy,
     kernel: Kernel,
     pub(crate) compute: Budget,
 }
@@ -374,8 +454,23 @@ impl Manifest {
     pub fn reads_orders(&self) -> bool {
         self.read_orders
     }
-    pub fn uses_secrets(&self) -> bool {
+    pub fn uses_secret_mac(&self) -> bool {
         !self.secrets.operations.is_empty()
+    }
+    pub fn secrets_password_auth(&self) -> bool {
+        self.secrets.password_auth
+    }
+    pub fn uses_token_issuers(&self) -> bool {
+        !self.secrets.token_issuers.is_empty()
+    }
+    pub fn token_issuer(&self, name: &str) -> Option<&TokenIssuerPolicy> {
+        self.secrets
+            .token_issuers
+            .iter()
+            .find(|issuer| issuer.name == name)
+    }
+    pub fn uses_secrets(&self) -> bool {
+        self.uses_secret_mac() || self.secrets_password_auth() || self.uses_token_issuers()
     }
     pub fn allows_secret_op(&self, op: &str) -> bool {
         self.secrets.operations.contains(op)
@@ -413,17 +508,35 @@ impl Manifest {
     pub fn http_routes(&self) -> &[HttpRoutePolicy] {
         &self.http.routes
     }
-    pub fn http_allows(&self, method: HttpMethod, path: &str) -> bool {
+    pub fn http_route_policy(&self, method: HttpMethod, path: &str) -> Option<&HttpRoutePolicy> {
         self.http
             .routes
             .iter()
-            .any(|route| route.matches(method, path))
+            .find(|route| route.matches(method, path))
+    }
+    pub fn http_allows(&self, method: HttpMethod, path: &str) -> bool {
+        self.http_route_policy(method, path).is_some()
     }
     pub fn http_max_request_bytes(&self) -> usize {
         self.http.max_request_bytes
     }
     pub fn http_max_response_bytes(&self) -> usize {
         self.http.max_response_bytes
+    }
+    pub fn identity_read_subject(&self) -> bool {
+        self.identity.read_subject
+    }
+    pub fn identity_read_roles(&self) -> bool {
+        self.identity.read_roles
+    }
+    pub fn uses_identity(&self) -> bool {
+        self.identity.read_subject || self.identity.read_roles
+    }
+    pub fn uses_clock(&self) -> bool {
+        self.clock.enabled
+    }
+    pub fn clock_resolution_ms(&self) -> u64 {
+        self.clock.resolution_ms
     }
     pub fn allocation_stats(&self) -> bool {
         self.kernel.allocation_stats
@@ -480,9 +593,41 @@ impl Manifest {
                 ensure!(valid_identifier(&op), "invalid secret operation name");
                 secrets.operations.insert(op);
             }
+            secrets.password_auth = raw.password_auth;
+            let mut seen_issuers = BTreeSet::new();
+            for issuer in raw.token_issuers {
+                ensure!(valid_identifier(&issuer.name), "invalid token issuer name");
+                ensure!(
+                    seen_issuers.insert(issuer.name.clone()),
+                    "duplicate token issuer name"
+                );
+                ensure!(
+                    (1..=30 * 86_400).contains(&issuer.ttl_seconds),
+                    "invalid token issuer ttl_seconds"
+                );
+                ensure!(
+                    !issuer.allowed_roles.is_empty() && issuer.allowed_roles.len() <= 32,
+                    "invalid token issuer allowed_roles"
+                );
+                let mut roles = Vec::with_capacity(issuer.allowed_roles.len());
+                for role in issuer.allowed_roles {
+                    ensure!(valid_identifier(&role), "invalid token issuer role name");
+                    if !roles.contains(&role) {
+                        roles.push(role);
+                    }
+                }
+                secrets.token_issuers.push(TokenIssuerPolicy {
+                    name: issuer.name,
+                    ttl_seconds: issuer.ttl_seconds,
+                    allowed_roles: roles,
+                });
+            }
         }
+        let secrets_enabled = !secrets.operations.is_empty()
+            || secrets.password_auth
+            || !secrets.token_issuers.is_empty();
         ensure!(
-            secrets.operations.is_empty() || cfg!(feature = "secrets"),
+            !secrets_enabled || cfg!(feature = "secrets"),
             "secrets component unavailable"
         );
 
@@ -590,6 +735,7 @@ impl Manifest {
                 http.routes.push(HttpRoutePolicy {
                     method: route.method,
                     path: route.path,
+                    auth: route.auth,
                 });
             }
             http.max_request_bytes = raw.max_request_bytes;
@@ -600,6 +746,28 @@ impl Manifest {
             "http component unavailable"
         );
 
+        let mut identity = IdentityPolicy::default();
+        if let Some(raw) = policy.capabilities.identity {
+            let read_subject = raw.read.contains(&IdentityField::Subject);
+            let read_roles = raw.read.contains(&IdentityField::Roles);
+            identity = IdentityPolicy {
+                read_subject,
+                read_roles,
+            };
+        }
+
+        let mut clock = ClockPolicy::default();
+        if let Some(raw) = policy.capabilities.clock {
+            ensure!(
+                (100..=60_000).contains(&raw.resolution_ms),
+                "invalid clock resolution_ms"
+            );
+            clock = ClockPolicy {
+                enabled: true,
+                resolution_ms: raw.resolution_ms,
+            };
+        }
+
         Ok(Self {
             application: policy.application,
             kernel: policy.kernel,
@@ -608,6 +776,8 @@ impl Manifest {
             network,
             storage,
             http,
+            identity,
+            clock,
             compute: policy.capabilities.compute,
         })
     }

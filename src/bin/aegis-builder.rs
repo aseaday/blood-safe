@@ -16,6 +16,14 @@ fn plan(policy: &Manifest, wasm: &[u8]) -> Result<Vec<&'static str>> {
         !policy.uses_http(),
         "http gateway is not yet supported on Hermit"
     );
+    ensure!(
+        !policy.uses_identity() && !policy.uses_clock(),
+        "identity and clock primitives are not yet supported on Hermit"
+    );
+    ensure!(
+        !policy.secrets_password_auth() && !policy.uses_token_issuers(),
+        "password auth and token issuers are not yet supported on Hermit"
+    );
     aegis::abi::validate(policy, wasm)?;
     let mut features = vec![];
     if policy.reads_orders() {
@@ -236,6 +244,40 @@ capabilities:
                 .unwrap_err()
                 .to_string()
                 .contains("http gateway is not yet supported on Hermit")
+        );
+        let clock_yaml = r#"
+application: clockapp
+capabilities:
+  clock:
+    resolution_ms: 1000
+  compute:
+    memory_pages: 64
+    fuel: 100000
+    host_calls: 10
+"#;
+        let pure_v1 = r#"(module (func (export "query") (param i32) (result i64) i64.const 0))"#;
+        assert!(
+            select(clock_yaml, pure_v1)
+                .unwrap_err()
+                .to_string()
+                .contains("identity and clock primitives are not yet supported on Hermit")
+        );
+        let pw_yaml = r#"
+application: authapp
+capabilities:
+  secrets:
+    password_auth: true
+    isolation: tenant
+  compute:
+    memory_pages: 64
+    fuel: 100000
+    host_calls: 10
+"#;
+        assert!(
+            select(pw_yaml, pure_v1)
+                .unwrap_err()
+                .to_string()
+                .contains("password auth and token issuers are not yet supported on Hermit")
         );
     }
 
