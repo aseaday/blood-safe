@@ -106,26 +106,4 @@ impl SecretBackend for MemorySecretBackend {
 }
 
 /// Pure-Rust HMAC-SHA256 (RFC 2104).
-pub fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; MAC_BYTES] {
-    let mut k_block = [0u8; 64];
-    if key.len() > 64 {
-        let hashed = crate::hash::sha256(key);
-        k_block[..32].copy_from_slice(&hashed);
-    } else {
-        k_block[..key.len()].copy_from_slice(key);
-    }
-
-    let mut inner = Vec::with_capacity(64 + msg.len());
-    for b in k_block {
-        inner.push(b ^ 0x36);
-    }
-    inner.extend_from_slice(msg);
-    let inner_hash = crate::hash::sha256(&inner);
-
-    let mut outer = Vec::with_capacity(64 + 32);
-    for b in k_block {
-        outer.push(b ^ 0x5c);
-    }
-    outer.extend_from_slice(&inner_hash);
-    crate::hash::sha256(&outer)
-}
+pub use crate::hash::hmac_sha256;

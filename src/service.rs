@@ -113,9 +113,15 @@ fn handle(
     yaml: &str,
     policy: &Manifest,
     module: &str,
+    expected_sha256: &str,
+    limiter: &aegis::defense::RateLimiter,
     path: &str,
 ) -> Result<i64> {
     let uid = peer_uid(stream)?;
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_millis() as u64;
+    let _permit = limiter.acquire(&format!("uid:{uid}"), now_ms)?;
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     conn.busy_timeout(Duration::from_millis(100))?;
     conn.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;")?;
@@ -143,7 +149,14 @@ fn handle(
     let mut bytes = [0; 4];
     stream.read_exact(&mut bytes)?;
     let grant = Grant::with_store(policy, &tenant, &db)?;
-    query(yaml, module, i32::from_le_bytes(bytes), &grant, &audit)
+    query(
+        yaml,
+        module,
+        Some(expected_sha256),
+        i32::from_le_bytes(bytes),
+        &grant,
+        &audit,
+    )
 }
 
 pub fn serve(args: &[String]) -> Result<()> {
@@ -153,6 +166,16 @@ pub fn serve(args: &[String]) -> Result<()> {
     ensure!(rest.is_empty() || rest == ["--once"], "unexpected options");
     let yaml = String::from_utf8(bounded(File::open(manifest)?, 16384)?)?;
     let policy = Manifest::parse(&yaml)?;
+    // Pin module SHA-256 at startup so on-disk tampering cannot silently swap guest code.
+    let initial_wasm = bounded(File::open(module)?, aegis::MAX_MODULE_BYTES)?;
+    aegis::abi::validate(&policy, &initial_wasm)?;
+    let expected_sha256 = aegis::hash::sha256_hex(&initial_wasm);
+    let limiter = aegis::defense::RateLimiter::new(aegis::defense::RateLimitConfig {
+        max_requests_per_window: 120,
+        window_ms: 60_000,
+        max_inflight_per_principal: 4,
+        max_total_inflight: 32,
+    })?;
     let listener = UnixListener::bind(socket)?;
     std::fs::set_permissions(socket, Permissions::from_mode(0o600))?;
     for stream in listener.incoming() {
@@ -160,7 +183,15 @@ pub fn serve(args: &[String]) -> Result<()> {
         stream.set_read_timeout(Some(Duration::from_secs(1)))?;
         stream.set_write_timeout(Some(Duration::from_secs(1)))?;
         let mut reply = [0; 9];
-        match handle(&mut stream, &yaml, &policy, module, path) {
+        match handle(
+            &mut stream,
+            &yaml,
+            &policy,
+            module,
+            &expected_sha256,
+            &limiter,
+            path,
+        ) {
             Ok(value) => {
                 reply[0] = 1;
                 reply[1..].copy_from_slice(&value.to_le_bytes());

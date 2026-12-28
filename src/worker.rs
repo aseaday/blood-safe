@@ -213,6 +213,12 @@ pub fn worker(path: &str, id: i32) -> Result<()> {
         Ok(bytes) => bytes,
         Err(_) => return send_scalar(FAILED, 1),
     };
+    if let Ok(expected) = env::var("AEGIS_WASM_SHA256") {
+        let actual = crate::hash::sha256_hex(&wasm);
+        if !crate::hash::ct_eq(actual.as_bytes(), expected.as_bytes()) {
+            return send_scalar(FAILED, 4);
+        }
+    }
     if policy.compute.isolate && crate::isolation::apply().is_err() {
         return send_scalar(FAILED, 3);
     }
