@@ -12,6 +12,10 @@ fn plan(policy: &Manifest, wasm: &[u8]) -> Result<Vec<&'static str>> {
         !policy.requires_worker(),
         "native process isolation is unavailable on Hermit"
     );
+    ensure!(
+        !policy.uses_secrets() && !policy.uses_network() && !policy.uses_storage(),
+        "ABI v2 primitives (secrets/network/storage) are not yet supported on Hermit"
+    );
     aegis::abi::validate(policy, wasm)?;
     let mut features = vec![];
     if policy.reads_orders() {
@@ -166,6 +170,25 @@ mod tests {
     fn refuses_unsupported_components_and_native_isolation() {
         assert!(select(&format!("{ORDERS}kernel: {{network: true}}"), GUEST).is_err());
         assert!(select(&format!("{ORDERS}    isolate: true"), GUEST).is_err());
+        let with_storage = r#"
+application: store
+capabilities:
+  storage:
+    operations: [read]
+    isolation: tenant
+    max_bytes: 1024
+  compute:
+    memory_pages: 4
+    fuel: 10000
+    host_calls: 2
+"#;
+        let pure = r#"(module (func (export "query") (param i32) (result i64) i64.const 1))"#;
+        assert!(
+            select(with_storage, pure)
+                .unwrap_err()
+                .to_string()
+                .contains("not yet supported on Hermit")
+        );
     }
 
     #[test]

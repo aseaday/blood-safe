@@ -1,23 +1,120 @@
 //! The SDK, packager and both execution platforms accept the same guest contract.
+//!
+//! ABI v1 covers scalar `query(i32) -> i64` and `env.aegis_order_cents(i32) -> i64`.
+//! ABI v2 extends the contract backwards-compatibly with bounded linear-memory buffer imports
+//! for Secret, Network, and Storage capabilities (requiring an exported `memory`).
+
 use crate::{MAX_MODULE_BYTES, Manifest};
 use anyhow::{Result, ensure};
 use wasmi::{Engine, ExternType, Module, ValType};
 
 pub const VERSION: u32 = 1;
+pub const VERSION_V2: u32 = 2;
 pub const ENTRY: &str = "query";
+pub const MEMORY: &str = "memory";
 pub const HOST: &str = "env";
+
 #[cfg(feature = "orders")]
 pub const ORDER_CENTS: &str = "aegis_order_cents";
+#[cfg(feature = "secrets")]
+pub const SECRET_MAC: &str = "aegis_secret_mac";
+#[cfg(feature = "network")]
+pub const NET_CALL: &str = "aegis_net_call";
+#[cfg(feature = "storage")]
+pub const STORAGE_GET: &str = "aegis_storage_get";
+#[cfg(feature = "storage")]
+pub const STORAGE_PUT: &str = "aegis_storage_put";
+#[cfg(feature = "storage")]
+pub const STORAGE_DELETE: &str = "aegis_storage_delete";
 
-/// Only operations authorized by this deployment can be linked.
-pub fn imports(policy: &Manifest) -> &'static [&'static str] {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ImportSpec {
+    pub name: &'static str,
+    pub signature: &'static str,
+    pub permission: &'static str,
+    pub needs_memory: bool,
+}
+
+/// Active ABI version for a deployment manifest: 1 for scalar-only policies, 2 when any bounded
+/// linear-memory primitive (secrets, network, storage) is authorized.
+pub fn version(policy: &Manifest) -> u32 {
+    if policy.uses_secrets() || policy.uses_network() || policy.uses_storage() {
+        VERSION_V2
+    } else {
+        VERSION
+    }
+}
+
+/// Authorized host import descriptors for this deployment policy.
+pub fn import_specs(policy: &Manifest) -> Vec<ImportSpec> {
+    let mut specs = Vec::new();
     #[cfg(feature = "orders")]
     if policy.reads_orders() {
-        return &[ORDER_CENTS];
+        specs.push(ImportSpec {
+            name: ORDER_CENTS,
+            signature: "(i32)->i64",
+            permission: "orders.read",
+            needs_memory: false,
+        });
     }
-    #[cfg(not(feature = "orders"))]
+    #[cfg(feature = "secrets")]
+    if policy.uses_secrets() {
+        specs.push(ImportSpec {
+            name: SECRET_MAC,
+            signature: "(i32,i32,i32,i32,i32,i32)->i32",
+            permission: "secrets.mac",
+            needs_memory: true,
+        });
+    }
+    #[cfg(feature = "network")]
+    if policy.uses_network() {
+        specs.push(ImportSpec {
+            name: NET_CALL,
+            signature: "(i32,i32,i32,i32,i32,i32)->i32",
+            permission: "network.call",
+            needs_memory: true,
+        });
+    }
+    #[cfg(feature = "storage")]
+    {
+        if policy.storage_read() {
+            specs.push(ImportSpec {
+                name: STORAGE_GET,
+                signature: "(i32,i32,i32,i32)->i32",
+                permission: "storage.read",
+                needs_memory: true,
+            });
+        }
+        if policy.storage_write() {
+            specs.push(ImportSpec {
+                name: STORAGE_PUT,
+                signature: "(i32,i32,i32,i32)->i32",
+                permission: "storage.write",
+                needs_memory: true,
+            });
+        }
+        if policy.storage_delete() {
+            specs.push(ImportSpec {
+                name: STORAGE_DELETE,
+                signature: "(i32,i32)->i32",
+                permission: "storage.delete",
+                needs_memory: true,
+            });
+        }
+    }
+    #[cfg(not(any(
+        feature = "orders",
+        feature = "secrets",
+        feature = "network",
+        feature = "storage"
+    )))]
     let _ = policy;
-    &[]
+    specs
+}
+
+/// Only operations authorized by this deployment can be linked.
+pub fn imports(policy: &Manifest) -> Vec<&'static str> {
+    import_specs(policy).into_iter().map(|s| s.name).collect()
 }
 
 fn scalar(ty: &ExternType) -> bool {
@@ -25,10 +122,57 @@ fn scalar(ty: &ExternType) -> bool {
         .is_some_and(|f| f.params() == [ValType::I32] && f.results() == [ValType::I64])
 }
 
+fn matches_import_signature(name: &str, ty: &ExternType) -> bool {
+    let Some(func) = ty.func() else {
+        return false;
+    };
+    match name {
+        #[cfg(feature = "orders")]
+        ORDER_CENTS => func.params() == [ValType::I32] && func.results() == [ValType::I64],
+        #[cfg(feature = "secrets")]
+        SECRET_MAC => {
+            func.params()
+                == [
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I32,
+                ]
+                && func.results() == [ValType::I32]
+        }
+        #[cfg(feature = "network")]
+        NET_CALL => {
+            func.params()
+                == [
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I32,
+                ]
+                && func.results() == [ValType::I32]
+        }
+        #[cfg(feature = "storage")]
+        STORAGE_GET | STORAGE_PUT => {
+            func.params() == [ValType::I32, ValType::I32, ValType::I32, ValType::I32]
+                && func.results() == [ValType::I32]
+        }
+        #[cfg(feature = "storage")]
+        STORAGE_DELETE => {
+            func.params() == [ValType::I32, ValType::I32] && func.results() == [ValType::I32]
+        }
+        _ => false,
+    }
+}
+
 #[derive(Debug)]
 pub enum Rejection {
     Entry,
     Constructor,
+    Memory,
     Import { module: String, name: String },
     Signature { module: String, name: String },
 }
@@ -38,6 +182,7 @@ impl std::fmt::Display for Rejection {
         match self {
             Self::Entry => write!(f, "expected {ENTRY}(i32) -> i64"),
             Self::Constructor => write!(f, "expected __wasm_call_ctors() -> ()"),
+            Self::Memory => write!(f, "expected exported linear memory `{MEMORY}` for ABI v2"),
             Self::Import { module, name } => write!(f, "unauthorized import {module}.{name}"),
             Self::Signature { module, name } => write!(f, "invalid signature for {module}.{name}"),
         }
@@ -60,21 +205,31 @@ pub(crate) fn check(policy: &Manifest, module: &Module) -> Result<()> {
             Rejection::Constructor
         );
     }
+    let specs = import_specs(policy);
+    let mut requires_memory = false;
     for import in module.imports() {
-        let (module, name) = (import.module(), import.name());
+        let (module_name, name) = (import.module(), import.name());
+        let Some(spec) = specs.iter().find(|s| module_name == HOST && s.name == name) else {
+            anyhow::bail!(Rejection::Import {
+                module: module_name.into(),
+                name: name.into(),
+            });
+        };
         ensure!(
-            module == HOST && imports(policy).contains(&name),
-            Rejection::Import {
-                module: module.into(),
-                name: name.into()
+            matches_import_signature(name, import.ty()),
+            Rejection::Signature {
+                module: module_name.into(),
+                name: name.into(),
             }
         );
+        requires_memory |= spec.needs_memory;
+    }
+    if requires_memory {
         ensure!(
-            scalar(import.ty()),
-            Rejection::Signature {
-                module: module.into(),
-                name: name.into()
-            }
+            module
+                .get_export(MEMORY)
+                .is_some_and(|ty| ty.memory().is_some()),
+            Rejection::Memory
         );
     }
     Ok(())

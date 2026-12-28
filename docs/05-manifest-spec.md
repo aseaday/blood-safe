@@ -39,6 +39,9 @@ kernel:
 | database.resources | 列表，唯一支持的枚举值是 orders | 对象存在时必填 |
 | database.operations | 列表，唯一支持的枚举值是 read | 对象存在时必填 |
 | database.isolation | 枚举 tenant | 对象存在时必填 |
+| capabilities.secrets | 可选对象，含 `operations`（受限操作名白名单）与 `isolation: tenant` | 禁用 |
+| capabilities.network | 可选对象，含 `max_calls`（0–1000）与 `operations` 目录项（`name`、`recipient`、`destination`、`operation`、`purpose`、`max_response_bytes`、`allow_sources`） | 禁用 |
+| capabilities.storage | 可选对象，含 `operations`（`read`/`write`/`delete`）、`isolation: tenant`、`max_bytes`（1–16 MiB）与可选 `max_object_bytes`（1–4096，默认 `min(max_bytes, 4096)`） | 禁用 |
 | capabilities.compute | 预算对象 | 拒绝 |
 | compute.memory_pages | 整数 1 至 2048，每页 65536 字节 | 拒绝 |
 | compute.fuel | 整数 1 至 100000000 | 拒绝 |
@@ -50,17 +53,17 @@ kernel:
 | kernel.tcp_loopback | 布尔值，启用 TCP 和回环实现 | false |
 | kernel.virtio_fs | 布尔值，编译 Virtio-FS 驱动 | false |
 
-表内 database 和 compute 是 capabilities 下的相对路径。各对象均拒绝未知字段。资源或操作列表为空时不授权，重复出现同一值不会增加权限或额度。host_calls 为零且拥有 read 时，导入可通过，首次调用在扣费时失败。未编译 orders 特性的目标会拒绝要求读取的策略。
+表内 `database`、`secrets`、`network`、`storage` 和 `compute` 是 `capabilities` 下的相对路径。各对象均拒绝未知字段。资源或操作列表为空时不授权，重复出现同一值不会增加权限或额度。`host_calls` 为零且拥有读取能力时，导入可通过，首次调用在扣费时失败。未编译对应 Cargo 特性（`orders`、`secrets`、`network`、`storage`）的目标会拒绝要求相应能力的策略。
 
 ## 分层约束
 
 - 服务、CLI、SDK 和 Builder 从文件读取时限制清单为 16384 字节。库函数直接接收字符串，调用者自行限制输入。
 - SDK generate 对应用名额外施加 `^[a-z][a-z0-9_]{0,63}$`。通用解析器不强制此规则。名称只用于标识，不能用作用户、租户或可信发布身份。
-- 原生执行不会因为 kernel 开关获得新接口。Hermit Builder 将这些字段映射到固定 Cargo 特性。isolate 为 true 则 Hermit 打包和进程内 Grant::run 均拒绝。
+- 原生执行不会因为 kernel 开关获得新接口。Hermit Builder 将内核字段映射到固定 Cargo 特性；`isolate: true` 拒绝 Hermit 打包和进程内 `Grant::run`。在 M5 对齐前，Hermit Builder 同样显式拒绝含 `secrets`/`network`/`storage` 的清单。
 - 服务启动时加载清单，变更文件后需重启服务才能采用新策略。镜像中嵌入清单，变更后需重新构建并部署。
 
 ## 拒绝示例与拓展规则
 
-`operations: [write]`、`isolation: public`、`timeout: 5s`、`memory: 128MB`、`kernel.network: true` 以及顶层 secrets、flows、delegation 都不在当前语法内。设计稿里的 CRM 清单不能直接运行。
+`operations: [write]`（在 `database` 下）、`isolation: public`、`timeout: 5s`、`memory: 128MB`、`kernel.network: true` 以及顶层 `delegation` 都不在当前 YAML 语法内。
 
-未来扩展先定义缺省拒绝语义、平台支持与兼容策略。需要破坏旧语义时，应显式区分格式版本并做迁移测试。不得把旧清单中的空列表解释为通配授权。回归入口为[运行时测试](../tests/runtime.rs)、[Builder 单测](../src/bin/aegis-builder.rs)与[SDK 测试](../tests/sdk.rs)。
+未来扩展先定义缺省拒绝语义、平台支持与兼容策略。需要破坏旧语义时，应显式区分格式版本并做迁移测试。不得把旧清单中的空列表解释为通配授权。回归入口为[运行时测试](../tests/runtime.rs)、[原语测试](../tests/primitives.rs)、[Builder 单测](../src/bin/aegis-builder.rs)与[SDK 测试](../tests/sdk.rs)。
