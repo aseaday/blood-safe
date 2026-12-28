@@ -19,6 +19,10 @@ VARIANTS = {
     "orders-fs": ["orders", "virtio-fs"],
     "orders-both": ["orders", "tcp-loopback", "virtio-fs"],
 }
+ALL_VARIANTS = {
+    **VARIANTS,
+    "commerce": ["orders", "secrets", "network", "storage"],
+}
 SYMBOLS = {
     "tcp": "smoltcp::socket::tcp::",
     "loopback": "hermit::drivers::net::loopback::",
@@ -31,7 +35,7 @@ def check_bundle(name):
     bundle = ASSETS / name
     plan = json.loads((bundle / "plan.json").read_text())
     image = bundle / "aegis.elf"
-    if plan["features"] != VARIANTS[name] or plan["image_bytes"] != image.stat().st_size:
+    if plan["features"] != ALL_VARIANTS[name] or plan["image_bytes"] != image.stat().st_size:
         sys.exit(f"{name}: build plan mismatch")
     if name == "compute" and b"aegis_order_cents" in image.read_bytes():
         sys.exit("Unexpected order ABI in compute image")
@@ -67,9 +71,15 @@ def boot(name, verbose=False):
     if name == "compute":
         expected = ["AEGIS BOOT", "AEGIS compute 0 1", "AEGIS compute 7 128",
                     "AEGIS compute 30 1073741824", "AEGIS compute 31 -1", "AEGIS PASS"]
+    elif name == "commerce":
+        expected = [
+            "AEGIS BOOT",
+            "AEGIS COMMERCE mac_isolated=true storage_miss=-1 exfil_calls=0 sync_bytes=6 net_calls=1 revoked=true",
+            "AEGIS PASS",
+        ]
     if result.returncode or actual != expected or b"exit status 0" not in output:
         sys.exit(f"{name}: boot verification failed, see {log}")
-    features = VARIANTS[name]
+    features = ALL_VARIANTS[name]
     kernel = {"hermit-entry", "loader"}
     if "allocation-stats" in features:
         kernel.add("alloc-stats")
@@ -134,7 +144,7 @@ def benchmark(rounds):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("variant", choices=VARIANTS, nargs="?")
+    parser.add_argument("variant", choices=ALL_VARIANTS, nargs="?")
     parser.add_argument("--benchmark", type=int, metavar="ROUNDS")
     args = parser.parse_args()
     if args.benchmark is not None:

@@ -1,8 +1,19 @@
-#[cfg(feature = "orders")]
+use aegis::Manifest;
+#[cfg(not(all(
+    feature = "orders",
+    feature = "secrets",
+    feature = "network",
+    feature = "storage"
+)))]
+use aegis::run;
+#[cfg(all(
+    feature = "orders",
+    not(all(feature = "secrets", feature = "network", feature = "storage"))
+))]
 use aegis::{Grant, Order};
-use aegis::{Manifest, run};
 #[cfg(target_os = "hermit")]
 use hermit as _;
+
 fn main() {
     println!("AEGIS BOOT");
     let wasm = include_bytes!(env!("AEGIS_WASM"));
@@ -10,12 +21,28 @@ fn main() {
     assert_eq!(policy.tcp_loopback(), cfg!(feature = "tcp-loopback"));
     assert_eq!(policy.virtio_fs(), cfg!(feature = "virtio-fs"));
     assert_eq!(policy.reads_orders(), cfg!(feature = "orders"));
+    assert_eq!(policy.uses_secrets(), cfg!(feature = "secrets"));
+    assert_eq!(policy.uses_network(), cfg!(feature = "network"));
+    assert_eq!(policy.uses_storage(), cfg!(feature = "storage"));
     assert_eq!(
         policy.allocation_stats(),
         cfg!(feature = "allocation-stats")
     );
-    #[cfg(feature = "orders")]
+
+    #[cfg(all(
+        feature = "orders",
+        feature = "secrets",
+        feature = "network",
+        feature = "storage"
+    ))]
+    commerce(&policy, wasm);
+
+    #[cfg(all(
+        feature = "orders",
+        not(all(feature = "secrets", feature = "network", feature = "storage"))
+    ))]
     orders(policy, wasm);
+
     #[cfg(not(feature = "orders"))]
     for id in [0, 7, 30, 31] {
         let result = run(&policy, "compute", &[], wasm, id).unwrap();
@@ -24,7 +51,29 @@ fn main() {
     println!("AEGIS PASS");
 }
 
-#[cfg(feature = "orders")]
+#[cfg(all(
+    feature = "orders",
+    feature = "secrets",
+    feature = "network",
+    feature = "storage"
+))]
+fn commerce(policy: &Manifest, wasm: &[u8]) {
+    let report = aegis::parity::run_controlled_scenario(policy, wasm).unwrap();
+    println!(
+        "AEGIS COMMERCE mac_isolated={} storage_miss={} exfil_calls={} sync_bytes={} net_calls={} revoked={}",
+        report.alpha_mac_prefix != report.beta_mac_prefix,
+        report.beta_storage_miss,
+        report.exfil_denied_calls,
+        report.approved_sync_bytes,
+        report.total_network_calls,
+        report.revoked_denied
+    );
+}
+
+#[cfg(all(
+    feature = "orders",
+    not(all(feature = "secrets", feature = "network", feature = "storage"))
+))]
 fn orders(policy: Manifest, wasm: &[u8]) {
     let rows = [
         Order {

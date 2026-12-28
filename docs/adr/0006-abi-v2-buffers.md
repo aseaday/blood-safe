@@ -1,6 +1,6 @@
 # ADR 0006 · ABI v2 有界线性内存缓冲区协议
 
-**状态**　已采纳（原生运行时、SDK 与 IPC 协议已实现，见 [`src/abi.rs`](../../src/abi.rs)、[`src/runtime.rs`](../../src/runtime.rs)、[`src/worker.rs`](../../src/worker.rs) 和 [`tests/primitives.rs`](../../tests/primitives.rs)；Hermit 镜像支持将于 M5 对齐，在此之前 `aegis-builder` 对含 ABI v2 原语的清单在打包时显式拒绝）。
+**状态**　已采纳（原生运行时、SDK、IPC 协议与 Hermit 镜像 M5 均已对齐并验证，见 [`src/abi.rs`](../../src/abi.rs)、[`src/runtime.rs`](../../src/runtime.rs)、[`src/parity.rs`](../../src/parity.rs)、[`platform/hermit/src/main.rs`](../../platform/hermit/src/main.rs) 和 [`tests/primitives.rs`](../../tests/primitives.rs)）。
 
 **背景**　ABI v1 仅支持标量 `query(i32) -> i64` 与 `env.aegis_order_cents(i32) -> i64`，无法承载 Secret（受限操作名+消息+32 字节 MAC）、Network（目录操作名+请求/响应字节）与 Storage（逻辑键+对象载荷）。
 

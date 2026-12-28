@@ -8,6 +8,9 @@ publish = false
 tcp-loopback = ["hermit/tcp"]
 virtio-fs = ["hermit/virtio-fs"]
 orders = ["aegis/orders"]
+secrets = ["aegis/secrets"]
+network = ["aegis/network"]
+storage = ["aegis/storage"]
 allocation-stats = ["hermit/alloc-stats"]
 
 [dependencies]

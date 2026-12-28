@@ -59,7 +59,7 @@ kernel:
 
 - 服务、CLI、SDK 和 Builder 从文件读取时限制清单为 16384 字节。库函数直接接收字符串，调用者自行限制输入。
 - SDK generate 对应用名额外施加 `^[a-z][a-z0-9_]{0,63}$`。通用解析器不强制此规则。名称只用于标识，不能用作用户、租户或可信发布身份。
-- 原生执行不会因为 kernel 开关获得新接口。Hermit Builder 将内核字段映射到固定 Cargo 特性；`isolate: true` 拒绝 Hermit 打包和进程内 `Grant::run`。在 M5 对齐前，Hermit Builder 同样显式拒绝含 `secrets`/`network`/`storage` 的清单。
+- 原生执行不会因为 kernel 开关获得新接口。Hermit Builder 将内核字段以及 `orders`/`secrets`/`network`/`storage` 能力映射到固定 Cargo 特性；`isolate: true` 拒绝 Hermit 打包和进程内 `Grant::run`。
 - 服务启动时加载清单，变更文件后需重启服务才能采用新策略。镜像中嵌入清单，变更后需重新构建并部署。
 
 ## 拒绝示例与拓展规则
