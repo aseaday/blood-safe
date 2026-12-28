@@ -55,4 +55,6 @@ python3 "$ROOT/evolution-loop/scripts/hurl_runner.py" \
   --host "$HOST" \
   --uid "rw$(date +%s)" \
   "$ROOT/evolution-loop/targets/01-realworld-cms/upstream/hurl/auth.hurl" \
-  "$ROOT/evolution-loop/targets/01-realworld-cms/upstream/hurl/errors_auth.hurl"
+  "$ROOT/evolution-loop/targets/01-realworld-cms/upstream/hurl/errors_auth.hurl" \
+  "$ROOT/evolution-loop/targets/01-realworld-cms/upstream/hurl/profiles.hurl" \
+  "$ROOT/evolution-loop/targets/01-realworld-cms/upstream/hurl/errors_profiles.hurl"

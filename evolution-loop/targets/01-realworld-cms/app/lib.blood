@@ -37,6 +37,28 @@ pub fn handle() -> i32 needs { Http, Data, Identity, Clock, Secret } {
         return handle_update_user(body, blen_u)
     }
 
+    let prof_uname: [u8; 128] = [0; 128]
+    if eq_prefix(method_buf, mlen, b"GET") {
+        let pulen = extract_path_param(path_buf, plen, b"/api/profiles/", b"", mut prof_uname)
+        if pulen > 0 {
+            return handle_get_profile(prof_uname, pulen.to_u64())
+        }
+    }
+
+    if eq_prefix(method_buf, mlen, b"POST") {
+        let pulen = extract_path_param(path_buf, plen, b"/api/profiles/", b"/follow", mut prof_uname)
+        if pulen > 0 {
+            return handle_follow_profile(prof_uname, pulen.to_u64())
+        }
+    }
+
+    if eq_prefix(method_buf, mlen, b"DELETE") {
+        let pulen = extract_path_param(path_buf, plen, b"/api/profiles/", b"/follow", mut prof_uname)
+        if pulen > 0 {
+            return handle_unfollow_profile(prof_uname, pulen.to_u64())
+        }
+    }
+
     let _ = Http.respond(404, b"{\"errors\":{\"body\":[\"not found\"]}}")
     0
 }

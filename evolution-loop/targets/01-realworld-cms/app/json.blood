@@ -226,6 +226,86 @@ pub fn build_filter(field: [u8], val: [u8], val_len: u64, mut out: [u8]) -> u64 
     append_bytes(mut out, pos, val, val_len)
 }
 
+fn hex_nibble(ch: u8) -> i32 {
+    if ch >= 48 && ch <= 57 {
+        (ch - 48).to_i32()
+    } else if ch >= 65 && ch <= 70 {
+        (ch - 55).to_i32()
+    } else if ch >= 97 && ch <= 102 {
+        (ch - 87).to_i32()
+    } else {
+        -1
+    }
+}
+
+// Extract a single URL path segment between `prefix` and `suffix`.
+// Rejects empty segments or segments containing '/'. Decodes `%XX` escapes.
+// Returns decoded byte length (>= 1) on match, or -1 if the path does not match.
+pub fn extract_path_param(
+    path: [u8],
+    plen: i32,
+    prefix: [u8],
+    suffix: [u8],
+    mut out: [u8],
+) -> i32 {
+    if plen <= 0 {
+        return -1
+    }
+    let plen_u: u64 = plen.to_u64()
+    let pre_len: u64 = prefix.len()
+    let suf_len: u64 = suffix.len()
+    if plen_u <= pre_len + suf_len || plen_u > path.len() {
+        return -1
+    }
+    let i: u64 = 0
+    while i < pre_len {
+        if path[i] != prefix[i] {
+            return -1
+        }
+        i = i + 1
+    }
+    let suf_start: u64 = plen_u - suf_len
+    let j: u64 = 0
+    while j < suf_len {
+        if path[suf_start + j] != suffix[j] {
+            return -1
+        }
+        j = j + 1
+    }
+    let p: u64 = pre_len
+    let w: u64 = 0
+    while p < suf_start {
+        let ch: u8 = path[p]
+        if ch == 47 {
+            return -1
+        }
+        if ch == 37 && p + 2 < suf_start {
+            let hi = hex_nibble(path[p + 1])
+            let lo = hex_nibble(path[p + 2])
+            if hi >= 0 && lo >= 0 {
+                if w >= out.len() {
+                    return -1
+                }
+                let decoded: i32 = hi * 16 + lo
+                out[w] = decoded.to_u8()
+                w = w + 1
+                p = p + 3
+                continue
+            }
+        }
+        if w >= out.len() {
+            return -1
+        }
+        out[w] = ch
+        w = w + 1
+        p = p + 1
+    }
+    if w == 0 {
+        return -1
+    }
+    w.to_i32()
+}
+
 test "json_get_field distinguishes string, empty string, null, and missing" {
     let doc = b"{\"user\":{\"username\":\"alice\",\"bio\":\"\",\"image\":null}}"
     let out: [u8; 64] = [0; 64]
@@ -244,4 +324,22 @@ test "valid_email validates realworld email cases" {
     assert !valid_email(b"ea_dup@", 7)
     assert !valid_email(b"@test.com", 9)
     assert !valid_email(b"a@b", 3)
+}
+
+test "extract_path_param parses profile and follow segments cleanly" {
+    let out: [u8; 128] = [0; 128]
+    let n1 = extract_path_param(b"/api/profiles/celeb_1", 21, b"/api/profiles/", b"", mut out)
+    assert n1 == 7
+    assert eq_prefix(out, n1, b"celeb_1")
+
+    let n2 = extract_path_param(b"/api/profiles/celeb_1/follow", 28, b"/api/profiles/", b"", mut out)
+    assert n2 == -1
+
+    let n3 = extract_path_param(b"/api/profiles/celeb_1/follow", 28, b"/api/profiles/", b"/follow", mut out)
+    assert n3 == 7
+    assert eq_prefix(out, n3, b"celeb_1")
+
+    let n4 = extract_path_param(b"/api/profiles/a%20b/follow", 26, b"/api/profiles/", b"/follow", mut out)
+    assert n4 == 3
+    assert eq_prefix(out, n4, b"a b")
 }

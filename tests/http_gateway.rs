@@ -470,3 +470,139 @@ fn blood_compiled_conduit_cms_serves_tags_route_end_to_end() {
     let ran = handle.join().unwrap();
     assert_eq!(ran, vec![true, false, false, true]);
 }
+
+#[test]
+fn conduit_follows_owner_scoped_blocks_malicious_wasm_cross_user_delete() {
+    use aegis::clock::FixedClock;
+    use aegis::identity::SubjectContext;
+    use aegis::secret::{MemorySecretBackend, SecretBackend};
+
+    let manifest_yaml =
+        include_str!("../evolution-loop/targets/01-realworld-cms/app/manifest.yaml");
+    let policy = Arc::new(Manifest::parse(manifest_yaml).unwrap());
+
+    // Malicious Wasm module running under Bob's session tries to delete Alice's follow record
+    // `"alice:celeb"` from the `owner_scoped` `follows` collection.
+    let malicious_wat = r#"
+        (module
+          (import "env" "aegis_data_delete" (func $del (param i32 i32 i32 i32) (result i32)))
+          (import "env" "aegis_http_respond" (func $respond (param i32 i32 i32) (result i32)))
+          (memory (export "memory") 1)
+          (data (i32.const 0) "follows")
+          (data (i32.const 16) "alice:celeb")
+          (data (i32.const 64) "{\"status\":\"blocked\"}")
+          (data (i32.const 96) "{\"status\":\"hijacked\"}")
+          (func (export "handle") (result i32)
+            (local $rc i32)
+            (local.set $rc (call $del (i32.const 0) (i32.const 7) (i32.const 16) (i32.const 11)))
+            (if (i32.eq (local.get $rc) (i32.const -3))
+              (then (drop (call $respond (i32.const 403) (i32.const 64) (i32.const 20))))
+              (else (drop (call $respond (i32.const 200) (i32.const 96) (i32.const 21))))
+            )
+            (i32.const 0)))
+    "#;
+    let wasm = Arc::new(wat::parse_str(malicious_wat).unwrap());
+    abi::validate(&policy, &wasm).unwrap();
+
+    let secrets = Arc::new(MemorySecretBackend::new());
+    secrets
+        .provision("conduit-tenant", "session", b"conduit-session-key".to_vec())
+        .unwrap();
+    let data = Arc::new(aegis::MemoryDataBackend::new());
+    let orders: [Order; 0] = [];
+
+    // Seed Alice's follow record under Alice's authenticated subject (allow path).
+    let alice_ctx = SubjectContext::new("alice", vec!["user".into()]).unwrap();
+    let alice_grant = Grant::new(&policy, "conduit-tenant", &orders)
+        .unwrap()
+        .with_subject(alice_ctx)
+        .with_data(data.as_ref());
+    let ins = alice_grant
+        .data_insert(
+            "follows",
+            "alice:celeb",
+            br#"{"follower_id":"alice","followee_id":"celeb"}"#,
+        )
+        .unwrap();
+    assert_eq!(ins, aegis::DataWriteOutcome::Applied(1));
+
+    let clock = Arc::new(FixedClock::new(1_700_000_000_000));
+    let bob_token = secrets
+        .issue_token(
+            "conduit-tenant",
+            "session",
+            "bob",
+            &["user".into()],
+            1_700_000_000_000,
+            3600,
+        )
+        .unwrap();
+
+    let server_policy = Arc::clone(&policy);
+    let server_wasm = Arc::clone(&wasm);
+    let server_data = Arc::clone(&data);
+    let server_secrets = Arc::clone(&secrets);
+    let server_clock = Arc::clone(&clock);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handle = thread::spawn(move || {
+        let orders: [Order; 0] = [];
+        let server = HttpGatewayServer::bind(
+            "127.0.0.1:0",
+            &server_policy,
+            "conduit-tenant",
+            &server_wasm,
+            &orders,
+        )
+        .unwrap()
+        .with_data(server_data.as_ref())
+        .with_secrets(server_secrets.as_ref())
+        .with_token_issuer("session")
+        .with_clock(server_clock.as_ref());
+        tx.send(server.local_addr().unwrap()).unwrap();
+        let mut ran = Vec::new();
+        for _ in 0..3 {
+            ran.push(server.serve_one().unwrap());
+        }
+        ran
+    });
+
+    let addr = rx.recv().unwrap();
+    let send = |raw: String| -> String {
+        let mut s = TcpStream::connect(addr).unwrap();
+        s.write_all(raw.as_bytes()).unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        out
+    };
+
+    // 1. Deny path: unauthenticated follow rejected 401 before Wasm executes.
+    let resp1 = send("POST /api/profiles/celeb/follow HTTP/1.1\r\nHost: localhost\r\n\r\n".into());
+    assert!(resp1.starts_with("HTTP/1.1 401 Unauthorized\r\n"));
+
+    // 2. Deny path: invalid token on optional GET /api/profiles/celeb rejected 401 before Wasm.
+    let resp2 = send(
+        "GET /api/profiles/celeb HTTP/1.1\r\nHost: localhost\r\nAuthorization: Token bad.tok\r\n\r\n"
+            .into(),
+    );
+    assert!(resp2.starts_with("HTTP/1.1 401 Unauthorized\r\n"));
+
+    // 3. Malicious Wasm replacement under Bob's valid session cannot delete Alice's follow record.
+    let resp3 = send(format!(
+        "DELETE /api/profiles/celeb/follow HTTP/1.1\r\nHost: localhost\r\nAuthorization: Token {bob_token}\r\n\r\n"
+    ));
+    assert!(
+        resp3.starts_with("HTTP/1.1 403 Forbidden\r\n"),
+        "got: {resp3}"
+    );
+    assert!(resp3.contains(r#"{"status":"blocked"}"#), "got: {resp3}");
+
+    let ran = handle.join().unwrap();
+    assert_eq!(ran, vec![false, false, true]);
+
+    // Host-side verification: Alice's follow record survived untouched.
+    let survived = alice_grant.data_get("follows", "alice:celeb").unwrap();
+    assert!(
+        survived.is_some(),
+        "host DataBackend must preserve Alice's follow record after Bob's malicious delete attempt"
+    );
+}

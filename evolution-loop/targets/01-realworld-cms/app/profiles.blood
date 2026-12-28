@@ -1,0 +1,226 @@
+namespace conduit_cms
+
+pub fn build_follow_id(
+    follower: [u8],
+    flen: u64,
+    followee: [u8],
+    elen: u64,
+    mut out: [u8],
+) -> u64 {
+    let pos: u64 = 0
+    pos = append_bytes(mut out, pos, follower, flen)
+    pos = append_lit(mut out, pos, b":")
+    append_bytes(mut out, pos, followee, elen)
+}
+
+pub fn build_follow_doc(
+    follower: [u8],
+    flen: u64,
+    followee: [u8],
+    elen: u64,
+    mut out: [u8],
+) -> u64 {
+    let pos: u64 = 0
+    pos = append_lit(mut out, pos, b"{\"follower_id\":\"")
+    pos = append_json_escaped(mut out, pos, follower, flen)
+    pos = append_lit(mut out, pos, b"\",\"followee_id\":\"")
+    pos = append_json_escaped(mut out, pos, followee, elen)
+    append_lit(mut out, pos, b"\"}")
+}
+
+pub fn is_following(follower: [u8], flen: u64, followee: [u8], elen: u64) -> bool needs { Data } {
+    if flen == 0 || elen == 0 {
+        return false
+    }
+    let fid: [u8; 128] = [0; 128]
+    let fid_len = build_follow_id(follower, flen, followee, elen, mut fid)
+    let rec: [u8; 256] = [0; 256]
+    Data.get(b"follows", fid[0..fid_len], mut rec) > 0
+}
+
+pub fn respond_profile_object(
+    status: i32,
+    username: [u8],
+    ulen: u64,
+    bio: [u8],
+    blen: i32,
+    image: [u8],
+    ilen: i32,
+    following: bool,
+) -> i32 needs { Http } {
+    let out: [u8; 2048] = [0; 2048]
+    let pos: u64 = 0
+    pos = append_lit(mut out, pos, b"{\"profile\":{\"username\":\"")
+    pos = append_json_escaped(mut out, pos, username, ulen)
+    if blen > 0 {
+        pos = append_lit(mut out, pos, b"\",\"bio\":\"")
+        pos = append_json_escaped(mut out, pos, bio, blen.to_u64())
+        pos = append_lit(mut out, pos, b"\"")
+    } else {
+        pos = append_lit(mut out, pos, b"\",\"bio\":null")
+    }
+    if ilen > 0 {
+        pos = append_lit(mut out, pos, b",\"image\":\"")
+        pos = append_json_escaped(mut out, pos, image, ilen.to_u64())
+        pos = append_lit(mut out, pos, b"\"")
+    } else {
+        pos = append_lit(mut out, pos, b",\"image\":null")
+    }
+    if following {
+        pos = append_lit(mut out, pos, b",\"following\":true}}")
+    } else {
+        pos = append_lit(mut out, pos, b",\"following\":false}}")
+    }
+    let _ = Http.respond(status, out[0..pos])
+    0
+}
+
+pub fn handle_get_profile(target_uname: [u8], target_ulen: u64) -> i32 needs { Http, Data, Identity } {
+    let fbuf: [u8; 320] = [0; 320]
+    let qbuf: [u8; 2048] = [0; 2048]
+    let flen = build_filter(b"username", target_uname, target_ulen, mut fbuf)
+    let qlen = Data.query(b"users", fbuf[0..flen], 1, 0, mut qbuf)
+    if qlen <= 2 {
+        let _ = Http.respond(404, b"{\"errors\":{\"profile\":[\"not found\"]}}")
+        return 0
+    }
+    let qlen_u: u64 = qlen.to_u64()
+
+    let target_id: [u8; 128] = [0; 128]
+    let tid_len = json_get_field(qbuf, qlen_u, b"id", mut target_id)
+    let uname: [u8; 128] = [0; 128]
+    let ulen = json_get_field(qbuf, qlen_u, b"username", mut uname)
+    let bio: [u8; 512] = [0; 512]
+    let biolen = json_get_field(qbuf, qlen_u, b"bio", mut bio)
+    let image: [u8; 512] = [0; 512]
+    let imglen = json_get_field(qbuf, qlen_u, b"image", mut image)
+    if tid_len <= 0 || ulen <= 0 {
+        return 1
+    }
+
+    let subj: [u8; 128] = [0; 128]
+    let slen = Identity.subject(mut subj)
+    let following: bool = if slen > 0 {
+        is_following(subj, slen.to_u64(), target_id, tid_len.to_u64())
+    } else {
+        false
+    }
+
+    respond_profile_object(
+        200,
+        uname,
+        ulen.to_u64(),
+        bio,
+        biolen,
+        image,
+        imglen,
+        following,
+    )
+}
+
+pub fn handle_follow_profile(
+    target_uname: [u8],
+    target_ulen: u64,
+) -> i32 needs { Http, Data, Identity } {
+    let subj: [u8; 128] = [0; 128]
+    let slen = Identity.subject(mut subj)
+    if slen <= 0 {
+        let _ = Http.respond(401, b"{\"errors\":{\"token\":[\"is missing\"]}}")
+        return 0
+    }
+    let slen_u: u64 = slen.to_u64()
+
+    let fbuf: [u8; 320] = [0; 320]
+    let qbuf: [u8; 2048] = [0; 2048]
+    let flen = build_filter(b"username", target_uname, target_ulen, mut fbuf)
+    let qlen = Data.query(b"users", fbuf[0..flen], 1, 0, mut qbuf)
+    if qlen <= 2 {
+        let _ = Http.respond(404, b"{\"errors\":{\"profile\":[\"not found\"]}}")
+        return 0
+    }
+    let qlen_u: u64 = qlen.to_u64()
+
+    let target_id: [u8; 128] = [0; 128]
+    let tid_len = json_get_field(qbuf, qlen_u, b"id", mut target_id)
+    let uname: [u8; 128] = [0; 128]
+    let ulen = json_get_field(qbuf, qlen_u, b"username", mut uname)
+    let bio: [u8; 512] = [0; 512]
+    let biolen = json_get_field(qbuf, qlen_u, b"bio", mut bio)
+    let image: [u8; 512] = [0; 512]
+    let imglen = json_get_field(qbuf, qlen_u, b"image", mut image)
+    if tid_len <= 0 || ulen <= 0 {
+        return 1
+    }
+    let tid_u: u64 = tid_len.to_u64()
+
+    let fid: [u8; 128] = [0; 128]
+    let fid_len = build_follow_id(subj, slen_u, target_id, tid_u, mut fid)
+    let fdoc: [u8; 256] = [0; 256]
+    let fdoc_len = build_follow_doc(subj, slen_u, target_id, tid_u, mut fdoc)
+    let ins = Data.insert(b"follows", fid[0..fid_len], fdoc[0..fdoc_len])
+    if ins <= 0 && ins != -2 {
+        return 1
+    }
+
+    respond_profile_object(200, uname, ulen.to_u64(), bio, biolen, image, imglen, true)
+}
+
+pub fn handle_unfollow_profile(
+    target_uname: [u8],
+    target_ulen: u64,
+) -> i32 needs { Http, Data, Identity } {
+    let subj: [u8; 128] = [0; 128]
+    let slen = Identity.subject(mut subj)
+    if slen <= 0 {
+        let _ = Http.respond(401, b"{\"errors\":{\"token\":[\"is missing\"]}}")
+        return 0
+    }
+    let slen_u: u64 = slen.to_u64()
+
+    let fbuf: [u8; 320] = [0; 320]
+    let qbuf: [u8; 2048] = [0; 2048]
+    let flen = build_filter(b"username", target_uname, target_ulen, mut fbuf)
+    let qlen = Data.query(b"users", fbuf[0..flen], 1, 0, mut qbuf)
+    if qlen <= 2 {
+        let _ = Http.respond(404, b"{\"errors\":{\"profile\":[\"not found\"]}}")
+        return 0
+    }
+    let qlen_u: u64 = qlen.to_u64()
+
+    let target_id: [u8; 128] = [0; 128]
+    let tid_len = json_get_field(qbuf, qlen_u, b"id", mut target_id)
+    let uname: [u8; 128] = [0; 128]
+    let ulen = json_get_field(qbuf, qlen_u, b"username", mut uname)
+    let bio: [u8; 512] = [0; 512]
+    let biolen = json_get_field(qbuf, qlen_u, b"bio", mut bio)
+    let image: [u8; 512] = [0; 512]
+    let imglen = json_get_field(qbuf, qlen_u, b"image", mut image)
+    if tid_len <= 0 || ulen <= 0 {
+        return 1
+    }
+    let tid_u: u64 = tid_len.to_u64()
+
+    let fid: [u8; 128] = [0; 128]
+    let fid_len = build_follow_id(subj, slen_u, target_id, tid_u, mut fid)
+    let del = Data.delete(b"follows", fid[0..fid_len])
+    if del < 0 {
+        return 1
+    }
+
+    respond_profile_object(200, uname, ulen.to_u64(), bio, biolen, image, imglen, false)
+}
+
+test "build_follow_id and build_follow_doc produce valid records" {
+    let fid: [u8; 64] = [0; 64]
+    let flen = build_follow_id(b"u_a", 3, b"u_b", 3, mut fid)
+    assert flen == 7
+    assert eq_prefix(fid, flen.to_i32(), b"u_a:u_b")
+
+    let doc: [u8; 128] = [0; 128]
+    let dlen = build_follow_doc(b"u_a", 3, b"u_b", 3, mut doc)
+    let out: [u8; 32] = [0; 32]
+    assert json_get_field(doc, dlen, b"follower_id", mut out) == 3
+    assert eq_prefix(out, 3, b"u_a")
+    assert json_get_field(doc, dlen, b"followee_id", mut out) == 3
+    assert eq_prefix(out, 3, b"u_b")
+}

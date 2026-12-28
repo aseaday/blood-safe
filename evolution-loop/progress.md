@@ -79,3 +79,21 @@
     - `errors_auth.hurl`：**PASS（23/23 requests）**
 - **未运行项与限制**：尚未在 QEMU 上重跑 Hermit 镜像矩阵（本轮未修改底座/Hermit 代码）。
 - **下一轮（Iteration 5）最小任务**：攻克 `S1-03` — 实现 RealWorld Profiles 与关注/取关接口（`GET /api/profiles/{username}`、`POST /api/profiles/{username}/follow`、`DELETE /api/profiles/{username}/follow`），并验证动态路径参数路由匹配与 `follows` 集合在 `Http` + `Data` 原语下是否暴露真实底座缺口；最终跑通上游未修改 `profiles.hurl` 与 `errors_profiles.hurl` 100%。
+
+## Iteration 5 — 完成 `S1-03`：纯 Blood 实现 RealWorld Profiles 与关注/取关接口并通过 `profiles.hurl` / `errors_profiles.hurl`（2026-12-28）
+
+- **目标**：在不改动可信原语底座的前提下，验证已有 `Http` 动态路径参数路由（`{username}` + `auth: optional|required`）与 `Data` 宿主强制 `owner_scoped: true` 集合足以纯 Blood 实现 RealWorld Profiles 与关注/取关功能，并通过上游未修改 `profiles.hurl`、`errors_profiles.hurl` 与跨用户恶意 Wasm 替换回归测试。
+- **核心改动**：
+  - 纯 Blood 业务与清单：`evolution-loop/targets/01-realworld-cms/app/manifest.yaml`（新增 `GET /api/profiles/{username}` (`optional`)、`POST/DELETE /api/profiles/{username}/follow` (`required`) 及 `owner_scoped: true` 的 `follows` 集合）、`aegis.blood` & `package.blood`（通过 `aegis-sdk generate` 生成至临时目录比对后同步新增 `aegis_data_delete`）、`json.blood`（新增支持 `%XX` 解码与斜杠拒收的 `extract_path_param` 路径参数解析器及单测）、`profiles.blood`（实现 `handle_get_profile`、`handle_follow_profile`、`handle_unfollow_profile`、`is_following` 及单测）、`lib.blood`（挂载动态路径分发）
+  - 契约与安全回归：`evolution-loop/targets/01-realworld-cms/run-conformance.sh`（追加上游未修改 `profiles.hurl` 与 `errors_profiles.hurl`）、`tests/http_gateway.rs`（新增 `conduit_follows_owner_scoped_blocks_malicious_wasm_cross_user_delete`，在真实 `conduit_cms` 清单下覆盖：允许写入、无令牌/伪造令牌在启动 Wasm 前 `401` 拒绝、恶意 Wasm 伪装成 Bob 企图删除 Alice 的关注记录被宿主返回 `-3` 拒绝且宿主 `DataBackend` 实测 Alice 记录完好）
+- **受影响的信任边界与不变量**：
+  - 本轮**零底座原语修改**，完全复用了既有 `Http` + `Identity` + `Data` 原语；`follows` 集合开启 `owner_scoped: true`，由宿主自动绑定 `SubjectContext` 并在删除时校验所有权，防止恶意 Wasm 篡改他人关注关系。
+- **验证命令与结果**：
+  - `cargo fmt && ./evolution-loop/scripts/loop-check.sh`：全部通过（`cargo fmt`、`clippy --all-targets -D warnings`、全量 `cargo test --locked`、Hermit fmt、`orders`/`compute`/`commerce` 回归 + `conduit_cms` 5/5 Blood 单测 + `01-realworld-cms/run-conformance.sh`）
+  - 上游未修改 Hurl 契约套件（SQLite 持久化）：
+    - `auth.hurl`：**PASS（20/20 requests）**
+    - `errors_auth.hurl`：**PASS（23/23 requests）**
+    - `profiles.hurl`：**PASS（7/7 requests）**
+    - `errors_profiles.hurl`：**PASS（6/6 requests）**
+- **未运行项与限制**：本轮未修改内核与底座源码，未在 QEMU 上重跑 Hermit 镜像矩阵。
+- **下一轮（Iteration 6）最小任务**：攻克 `S1-04` — 实现 RealWorld Articles CRUD 与作者所有权授权（`POST /api/articles`、`GET/PUT/DELETE /api/articles/{slug}`，含纯 Blood slug 生成、ISO-8601 UTC 时间戳格式化基于 `Clock.now_ms`、`owner_scoped: true` 的 `articles` 集合），跑通上游未修改 `articles.hurl`、`errors_articles.hurl` 与 `errors_authorization.hurl`（并先检查 `errors_authorization.hurl` 是否依赖评论接口，如依赖则在 `S1-04` 明确拆分或一起闭环）。
