@@ -241,8 +241,69 @@ fn handle_admin_update_post(id: [u8], ilen: u64, body: [u8], blen: u64) -> i32 n
     respond_wrapped_single(200, b"posts", existing, elen.to_u64())
 }
 
+fn handle_admin_upload_media(body: [u8], blen: u64) -> i32 needs { Http, Storage } {
+    let id: [u8; 64] = [0; 64]
+    let ilen = json_get_field(body, blen, b"id", mut id)
+    if ilen <= 0 {
+        let _ = Http.respond(422, b"{\"errors\":{\"id\":[\"can't be blank\"]}}")
+        return 0
+    }
+    let payload: [u8; 16384] = [0; 16384]
+    let dlen = json_get_field(body, blen, b"data", mut payload)
+    if dlen <= 0 {
+        let _ = Http.respond(422, b"{\"errors\":{\"data\":[\"can't be blank\"]}}")
+        return 0
+    }
+    let ilen_u: u64 = ilen.to_u64()
+    let dlen_u: u64 = dlen.to_u64()
+    let ver = Storage.put(id[0..ilen_u], payload[0..dlen_u])
+    if ver <= 0 {
+        return 1
+    }
+    let out: [u8; 512] = [0; 512]
+    let pos: u64 = append_lit(mut out, 0, b"{\"media\":[{\"id\":\"")
+    pos = append_json_escaped(mut out, pos, id, ilen_u)
+    pos = append_lit(mut out, pos, b"\",\"url\":\"/ghost/api/content/media/")
+    pos = append_json_escaped(mut out, pos, id, ilen_u)
+    pos = append_lit(mut out, pos, b"\",\"bytes\":")
+    pos = append_u64_dec(mut out, pos, dlen_u)
+    pos = append_lit(mut out, pos, b"}]}")
+    let _ = Http.respond(201, out[0..pos])
+    0
+}
+
+fn handle_content_get_media(key: [u8], klen: u64) -> i32 needs { Http, Storage } {
+    let payload: [u8; 16384] = [0; 16384]
+    let n = Storage.get(key[0..klen], mut payload)
+    if n < 0 {
+        let _ = Http.respond(404, b"{\"errors\":{\"media\":[\"not found\"]}}")
+        return 0
+    }
+    let n_u: u64 = n.to_u64()
+    let out: [u8; 24576] = [0; 24576]
+    let pos: u64 = append_lit(mut out, 0, b"{\"media\":[{\"id\":\"")
+    pos = append_json_escaped(mut out, pos, key, klen)
+    pos = append_lit(mut out, pos, b"\",\"data\":\"")
+    pos = append_json_escaped(mut out, pos, payload, n_u)
+    pos = append_lit(mut out, pos, b"\",\"bytes\":")
+    pos = append_u64_dec(mut out, pos, n_u)
+    pos = append_lit(mut out, pos, b"}]}")
+    let _ = Http.respond(200, out[0..pos])
+    0
+}
+
+fn handle_admin_delete_media(key: [u8], klen: u64) -> i32 needs { Http, Storage } {
+    let removed = Storage.delete(key[0..klen])
+    if removed <= 0 {
+        let _ = Http.respond(404, b"{\"errors\":{\"media\":[\"not found\"]}}")
+        return 0
+    }
+    let _ = Http.respond(204, b"")
+    0
+}
+
 @export("handle")
-pub fn handle() -> i32 needs { Http, Data, Identity, Clock, Secret } {
+pub fn handle() -> i32 needs { Http, Data, Identity, Clock, Secret, Storage } {
     let method_buf: [u8; 16] = [0; 16]
     let mlen = Http.method(mut method_buf)
     let path_buf: [u8; 256] = [0; 256]
@@ -271,6 +332,38 @@ pub fn handle() -> i32 needs { Http, Data, Identity, Clock, Secret } {
         )
         if slen > 0 {
             return handle_content_post_by_slug(slug_buf, slen.to_u64())
+        }
+        let mkey_len = extract_path_param(
+            path_buf,
+            plen,
+            b"/ghost/api/content/media/",
+            b"",
+            mut slug_buf,
+        )
+        if mkey_len > 0 {
+            return handle_content_get_media(slug_buf, mkey_len.to_u64())
+        }
+    }
+
+    if eq_prefix(method_buf, mlen, b"POST")
+        && eq_prefix(path_buf, plen, b"/ghost/api/admin/media/upload")
+    {
+        let body: [u8; 24576] = [0; 24576]
+        let blen = Http.body(mut body)
+        let blen_u: u64 = if blen > 0 { blen.to_u64() } else { 0 }
+        return handle_admin_upload_media(body, blen_u)
+    }
+
+    if eq_prefix(method_buf, mlen, b"DELETE") {
+        let mkey_len = extract_path_param(
+            path_buf,
+            plen,
+            b"/ghost/api/admin/media/",
+            b"",
+            mut slug_buf,
+        )
+        if mkey_len > 0 {
+            return handle_admin_delete_media(slug_buf, mkey_len.to_u64())
         }
     }
 

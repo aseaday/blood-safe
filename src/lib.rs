@@ -45,7 +45,8 @@ pub use http::{HttpRequest, HttpResponse, HttpRunStats};
 pub use policy::{
     DataCollectionPolicy, DataDeclassificationPolicy, DataOp, FlowSourceSpec, HttpMethod,
     HttpRouteAuth, HttpRoutePolicy, MAX_DATA_QUERY_LIMIT, MAX_DATA_RECORD_BYTES, MAX_HTTP_IO_BYTES,
-    MAX_IO_BYTES, Manifest, NetworkOperationPolicy, RecipientSpec, TokenIssuerPolicy,
+    MAX_IO_BYTES, MAX_STORAGE_OBJECT_BYTES, Manifest, NetworkOperationPolicy, RecipientSpec,
+    TokenIssuerPolicy,
 };
 pub use runtime::RunMetrics;
 

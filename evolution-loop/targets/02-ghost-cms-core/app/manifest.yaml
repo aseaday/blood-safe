@@ -32,6 +32,17 @@ capabilities:
         auth: required
         required_roles: [admin, editor]
       - method: GET
+        path: "/ghost/api/content/media/{key}"
+        auth: public
+      - method: POST
+        path: "/ghost/api/admin/media/upload"
+        auth: required
+        required_roles: [admin, editor]
+      - method: DELETE
+        path: "/ghost/api/admin/media/{key}"
+        auth: required
+        required_roles: [admin, editor]
+      - method: GET
         path: "/ghost/api/admin/members"
         auth: required
         required_roles: [admin]
@@ -39,7 +50,7 @@ capabilities:
         path: "/ghost/api/admin/members"
         auth: required
         required_roles: [admin]
-    max_request_bytes: 16384
+    max_request_bytes: 32768
     max_response_bytes: 32768
   data:
     isolation: tenant
@@ -66,6 +77,12 @@ capabilities:
         to_collection: published_posts
         allowed_fields: [id, slug, title, html, tags, published_at]
         required_roles: [admin, editor]
+  storage:
+    operations: [read, write, delete]
+    isolation: tenant
+    max_bytes: 262144
+    max_object_bytes: 32768
+    write_roles: [admin, editor]
   identity:
     read: [subject, roles]
   clock:
@@ -78,6 +95,6 @@ capabilities:
     isolation: tenant
   compute:
     memory_pages: 128
-    fuel: 5000000
+    fuel: 20000000
     host_calls: 128
     timeout_ms: 5000

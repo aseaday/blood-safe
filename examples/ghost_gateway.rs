@@ -7,6 +7,7 @@
 use aegis::clock::{ClockBackend, SystemClock};
 use aegis::http::gateway::HttpGatewayServer;
 use aegis::secret::{MemorySecretBackend, SecretBackend};
+use aegis::storage::{MemoryStorageBackend, SqliteStorageBackend, StorageBackend};
 use aegis::{DataBackend, Manifest, MemoryDataBackend, SqliteDataBackend};
 use anyhow::{Context, Result, bail};
 use std::env;
@@ -53,16 +54,22 @@ fn main() -> Result<()> {
 
     let sqlite_backend;
     let memory_backend;
-    let data_backend: &dyn DataBackend = if let Some(db_path) = args.get(3) {
-        sqlite_backend = SqliteDataBackend::open(db_path)?;
-        &sqlite_backend
-    } else {
-        memory_backend = MemoryDataBackend::new();
-        &memory_backend
-    };
+    let sqlite_storage;
+    let memory_storage;
+    let (data_backend, storage_backend): (&dyn DataBackend, &dyn StorageBackend) =
+        if let Some(db_path) = args.get(3) {
+            sqlite_backend = SqliteDataBackend::open(db_path)?;
+            sqlite_storage = SqliteStorageBackend::open(db_path)?;
+            (&sqlite_backend, &sqlite_storage)
+        } else {
+            memory_backend = MemoryDataBackend::new();
+            memory_storage = MemoryStorageBackend::new();
+            (&memory_backend, &memory_storage)
+        };
 
     let server = HttpGatewayServer::bind("127.0.0.1:0", &policy, tenant, &wasm, &[])?
         .with_data(data_backend)
+        .with_storage(storage_backend)
         .with_secrets(&secrets)
         .with_token_issuer("session")
         .with_clock(&clock);

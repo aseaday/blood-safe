@@ -11,9 +11,9 @@
 | 条件导入（ABI v1） | `env.aegis_order_cents` | `(i32) → i64` | 输入订单号，输出同租户金额的分值或 -1 |
 | 条件导入（ABI v2） | `env.aegis_secret_mac` | `(i32,i32,i32,i32,i32,i32) → i32` | 受限操作名 + 消息字节 → 写入 32 字节 HMAC-SHA256 标签（原始密钥不暴露） |
 | 条件导入（ABI v2） | `env.aegis_net_call` | `(i32,i32,i32,i32,i32,i32) → i32` | 目录操作名 + 请求字节 → 经 M1 信息流与预算校验后调用受控传输并写回响应 |
-| 条件导入（ABI v2） | `env.aegis_storage_get` | `(i32,i32,i32,i32) → i32` | 租户逻辑键 → 继承对象来源标签并写回字节数，不存在返回 -1 |
-| 条件导入（ABI v2） | `env.aegis_storage_put` | `(i32,i32,i32,i32) → i32` | 租户逻辑键 + 载荷 → 原子配额预留并持久化当前来源标签，返回版本号 |
-| 条件导入（ABI v2） | `env.aegis_storage_delete` | `(i32,i32) → i32` | 租户逻辑键 → 删除对象并释放配额，返回 1 或 0 |
+| 条件导入（ABI v2 / ADR 0013） | `env.aegis_storage_get` | `(i32,i32,i32,i32) → i32` | 租户逻辑键 → 继承对象来源标签并写回字节数（上限 `max_object_bytes` ≤ 64 KiB），不存在返回 -1 |
+| 条件导入（ABI v2 / ADR 0013） | `env.aegis_storage_put` | `(i32,i32,i32,i32) → i32` | 租户逻辑键 + 载荷（上限 `max_object_bytes` ≤ 64 KiB）→ 校验 `write_roles`、原子配额预留并持久化当前来源标签，返回版本号 |
+| 条件导入（ABI v2 / ADR 0013） | `env.aegis_storage_delete` | `(i32,i32) → i32` | 租户逻辑键 → 校验 `write_roles`、删除对象并释放配额，返回 1 或 0 |
 | 条件导入（ABI v3） | `env.aegis_http_method` / `path` / `query` / `body` | `(i32,i32) → i32` | 拉取经路由白名单与体积校验的只读请求字段（上限 `max_request_bytes` ≤ 64 KiB） |
 | 条件导入（ABI v3） | `env.aegis_http_respond` | `(i32,i32,i32) → i32` | 一次性暂存状态码（200–599）与响应体（上限 `max_response_bytes` ≤ 64 KiB）；重复提交或越界即 trap |
 | 条件导入（ADR 0009） | `env.aegis_identity_subject` / `roles` | `(i32,i32) → i32` | 只读获取可信宿主绑定的已认证主体 ID 或逗号分隔角色列表（匿名返回 `0`） |
@@ -45,8 +45,8 @@
 | 客户 → 服务 | 4 字节 | i32 小端订单号。客户不传租户 |
 | 服务 → 客户 | 9 字节 | 第 1 字节为 1 表示成功，后 8 字节为小端 i64。失败时全零或连接失败 |
 | 工作进程 → 父进程（标量） | 9 字节 | 1 字节标签与小端 i64。READ=1，DONE=2，FAILED=3 |
-| 工作进程 → 父进程（缓冲） | 9 + len1 + len2 字节 | 1 字节标签（SECRET_MAC=4、NET_CALL=5、STORAGE_GET=6、STORAGE_PUT=7、STORAGE_DELETE=8）+ 两个小端 u32 长度（≤ 4096）+ 载荷 |
-| 父进程 → 工作进程 | 8 字节 / 4+N 字节 / 1 字节 | READ 回复 8 字节 i64；字节类回复 4 字节状态/长度（-1 表缺失）+ N 字节；PUT 回复 u64 版本；DELETE 回复 1 字节布尔。失败时终止请求 |
+| 工作进程 → 父进程（缓冲） | 9 + len1 + len2 字节 | 1 字节标签（SECRET_MAC=4、NET_CALL=5、STORAGE_GET=6、STORAGE_PUT=7、STORAGE_DELETE=8）+ 两个小端 u32 长度（SECRET/NET ≤ 4096，STORAGE_PUT 载荷 ≤ 65536）+ 载荷 |
+| 父进程 → 工作进程 | 8 字节 / 4+N 字节 / 1 字节 | READ 回复 8 字节 i64；字节类回复 4 字节状态/长度（-1 表缺失，N ≤ 65536）+ N 字节；PUT 回复 u64 版本；DELETE 回复 1 字节布尔。失败时终止请求 |
 
 READ 的参数必须能转回 i32。DONE 只有在工作进程成功退出后才接受。FAILED 值 1 表示模块加载失败，3 表示平台隔离失败，2 表示执行或校验失败。其他标签、缺失结果及不完整数据均不能产生成功交付。没有版本协商、帧重排或并行复用。
 

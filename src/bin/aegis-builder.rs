@@ -28,6 +28,11 @@ fn plan(policy: &Manifest, wasm: &[u8]) -> Result<Vec<&'static str>> {
         !policy.uses_data(),
         "declarative data primitive is not yet supported on Hermit"
     );
+    ensure!(
+        policy.storage_max_object_bytes() <= aegis::MAX_IO_BYTES
+            && policy.storage_write_roles().is_empty(),
+        "large storage objects (>4096 bytes) and storage write_roles are not yet supported on Hermit"
+    );
     aegis::abi::validate(policy, wasm)?;
     let mut features = vec![];
     if policy.reads_orders() {
@@ -329,6 +334,44 @@ capabilities:
                 .unwrap_err()
                 .to_string()
                 .contains("declarative data primitive is not yet supported on Hermit")
+        );
+        let large_storage_yaml = r#"
+application: mediaapp
+capabilities:
+  storage:
+    operations: [read, write, delete]
+    isolation: tenant
+    max_bytes: 65536
+    max_object_bytes: 16384
+  compute:
+    memory_pages: 64
+    fuel: 100000
+    host_calls: 10
+"#;
+        assert!(
+            select(large_storage_yaml, pure_v1)
+                .unwrap_err()
+                .to_string()
+                .contains("large storage objects (>4096 bytes)")
+        );
+        let storage_roles_yaml = r#"
+application: mediaroles
+capabilities:
+  storage:
+    operations: [read, write]
+    isolation: tenant
+    max_bytes: 4096
+    write_roles: [admin]
+  compute:
+    memory_pages: 64
+    fuel: 100000
+    host_calls: 10
+"#;
+        assert!(
+            select(storage_roles_yaml, pure_v1)
+                .unwrap_err()
+                .to_string()
+                .contains("storage write_roles")
         );
     }
 

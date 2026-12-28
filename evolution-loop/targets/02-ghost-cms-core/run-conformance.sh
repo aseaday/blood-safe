@@ -48,6 +48,7 @@ fi
 
 ADMIN_TOKEN="$(awk '/^ADMIN_TOKEN /{print $2; exit}' "$GW_LOG")"
 MEMBER_TOKEN="$(awk '/^MEMBER_TOKEN /{print $2; exit}' "$GW_LOG")"
+LARGE_PAYLOAD_B64="$(python3 -c 'print("AegisGhostMediaPayload0123456789" * 200, end="")')"
 
 echo "[conformance:02-ghost-cms-core] running frozen Ghost Core Hurl suites against $HOST"
 python3 "$ROOT/evolution-loop/scripts/hurl_runner.py" \
@@ -55,5 +56,7 @@ python3 "$ROOT/evolution-loop/scripts/hurl_runner.py" \
   --uid "gh$(date +%s)" \
   --var "admin_token=$ADMIN_TOKEN" \
   --var "member_token=$MEMBER_TOKEN" \
+  --var "large_payload_b64=$LARGE_PAYLOAD_B64" \
   "$ROOT/evolution-loop/targets/02-ghost-cms-core/conformance/01_rbac_and_draft_isolation.hurl" \
-  "$ROOT/evolution-loop/targets/02-ghost-cms-core/conformance/02_declassify_publish.hurl"
+  "$ROOT/evolution-loop/targets/02-ghost-cms-core/conformance/02_declassify_publish.hurl" \
+  "$ROOT/evolution-loop/targets/02-ghost-cms-core/conformance/03_media_storage.hurl"

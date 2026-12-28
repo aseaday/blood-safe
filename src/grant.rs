@@ -319,8 +319,8 @@ impl<'a> Grant<'a> {
         let obj = backend.get(self.tenant, key)?;
         if let Some(obj) = obj {
             ensure!(
-                obj.bytes.len() <= crate::policy::MAX_IO_BYTES,
-                "stored object too large"
+                obj.bytes.len() <= self.policy.storage_max_object_bytes(),
+                "stored object exceeds max_object_bytes"
             );
             // Inherit all provenance labels stored with this object.
             let mut guard = self.sources.lock().unwrap();
@@ -339,6 +339,11 @@ impl<'a> Grant<'a> {
     pub fn storage_put(&self, key: &str, value: &[u8]) -> Result<u64> {
         self.time_left()?;
         ensure!(self.policy.storage_write(), "storage.write denied");
+        ensure!(
+            self.policy
+                .storage_allows_write_subject(self.subject.as_ref()),
+            "storage.write role denied"
+        );
         validate_key(key)?;
         ensure!(
             value.len() <= self.policy.storage_max_object_bytes(),
@@ -364,6 +369,11 @@ impl<'a> Grant<'a> {
     pub fn storage_delete(&self, key: &str) -> Result<bool> {
         self.time_left()?;
         ensure!(self.policy.storage_delete(), "storage.delete denied");
+        ensure!(
+            self.policy
+                .storage_allows_write_subject(self.subject.as_ref()),
+            "storage.delete role denied"
+        );
         validate_key(key)?;
         let backend = self
             .storage

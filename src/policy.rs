@@ -6,6 +6,8 @@ use std::time::Duration;
 
 /// Maximum single buffer length accepted across ABI v2 host calls (4 KiB).
 pub const MAX_IO_BYTES: usize = 4096;
+/// Maximum single object size permitted by Storage primitive (64 KiB, ADR 0013).
+pub const MAX_STORAGE_OBJECT_BYTES: usize = 65536;
 /// Maximum HTTP request/response payload accepted across ABI v3 gateway calls (64 KiB).
 pub const MAX_HTTP_IO_BYTES: usize = 65536;
 /// Maximum number of explicit HTTP routes permitted in one deployment manifest.
@@ -396,6 +398,8 @@ struct RawStorage {
     max_bytes: usize,
     #[serde(default)]
     max_object_bytes: Option<usize>,
+    #[serde(default)]
+    write_roles: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Ord, PartialOrd)]
@@ -630,13 +634,14 @@ pub(crate) struct NetworkPolicy {
     pub(crate) max_calls: u32,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct StoragePolicy {
     pub(crate) read: bool,
     pub(crate) write: bool,
     pub(crate) delete: bool,
     pub(crate) max_bytes: usize,
     pub(crate) max_object_bytes: usize,
+    pub(crate) write_roles: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -753,6 +758,26 @@ impl Manifest {
     }
     pub fn storage_max_object_bytes(&self) -> usize {
         self.storage.max_object_bytes
+    }
+    pub fn storage_write_roles(&self) -> &[String] {
+        &self.storage.write_roles
+    }
+    pub fn storage_allows_write_subject(
+        &self,
+        subject: Option<&crate::identity::SubjectContext>,
+    ) -> bool {
+        if self.storage.write_roles.is_empty() {
+            return true;
+        }
+        let Some(ctx) = subject else {
+            return false;
+        };
+        ctx.roles().iter().any(|role| {
+            self.storage
+                .write_roles
+                .iter()
+                .any(|allowed| allowed == role)
+        })
     }
     pub fn uses_http(&self) -> bool {
         !self.http.routes.is_empty()
@@ -1125,9 +1150,21 @@ impl Manifest {
                 .max_object_bytes
                 .unwrap_or_else(|| raw.max_bytes.min(MAX_IO_BYTES));
             ensure!(
-                (1..=MAX_IO_BYTES).contains(&max_object_bytes) && max_object_bytes <= raw.max_bytes,
+                (1..=MAX_STORAGE_OBJECT_BYTES).contains(&max_object_bytes)
+                    && max_object_bytes <= raw.max_bytes,
                 "invalid storage max_object_bytes"
             );
+            ensure!(raw.write_roles.len() <= 16, "too many storage write_roles");
+            let mut write_roles = Vec::with_capacity(raw.write_roles.len());
+            for role in raw.write_roles {
+                ensure!(
+                    crate::identity::valid_role_name(&role),
+                    "invalid storage write role name"
+                );
+                if !write_roles.contains(&role) {
+                    write_roles.push(role);
+                }
+            }
             let read = raw.operations.contains(&StorageOp::Read);
             let write = raw.operations.contains(&StorageOp::Write);
             let delete = raw.operations.contains(&StorageOp::Delete);
@@ -1138,6 +1175,7 @@ impl Manifest {
                     delete,
                     max_bytes: raw.max_bytes,
                     max_object_bytes,
+                    write_roles,
                 };
             }
         }

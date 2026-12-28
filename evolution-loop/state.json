@@ -2,7 +2,7 @@
   "version": 1,
   "branch": "iter/oss-driven-primitives",
   "status": "running",
-  "iteration": 11,
+  "iteration": 12,
   "consecutive_failures": 0,
   "active_target": "02-ghost-cms-core",
   "trigger_tag": "blood-safe-oss-primitive-loop",
@@ -101,7 +101,7 @@
         {
           "id": "S2-04",
           "title": "Large media object Storage (>4KB chunked/handle storage + metadata)",
-          "status": "pending",
+          "status": "passed",
           "gaps": ["GAP-007"],
           "acceptance": "Upload/download/delete media blobs >4KB with strict atomic tenant quota and label inheritance."
         },

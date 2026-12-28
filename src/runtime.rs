@@ -548,14 +548,15 @@ fn instantiate<H: HostOps>(
 
     #[cfg(feature = "storage")]
     if policy.storage_read() {
+        let max_obj = policy.storage_max_object_bytes();
         linker.func_wrap(
             crate::abi::HOST,
             crate::abi::STORAGE_GET,
-            |mut caller: wasmi::Caller<'_, Session<H>>,
-             key_ptr: i32,
-             key_len: i32,
-             out_ptr: i32,
-             out_cap: i32| {
+            move |mut caller: wasmi::Caller<'_, Session<H>>,
+                  key_ptr: i32,
+                  key_len: i32,
+                  out_ptr: i32,
+                  out_cap: i32| {
                 let key = read_guest_str(&caller, key_ptr, key_len)?;
                 match caller
                     .data_mut()
@@ -563,7 +564,9 @@ fn instantiate<H: HostOps>(
                     .storage_get(&key)
                     .map_err(|e| wasmi::Error::new(e.to_string()))?
                 {
-                    Some(bytes) => write_guest_bytes(&mut caller, out_ptr, out_cap, &bytes),
+                    Some(bytes) => {
+                        write_guest_bytes_bounded(&mut caller, out_ptr, out_cap, &bytes, max_obj)
+                    }
                     None => Ok(-1),
                 }
             },
@@ -572,16 +575,17 @@ fn instantiate<H: HostOps>(
 
     #[cfg(feature = "storage")]
     if policy.storage_write() {
+        let max_obj = policy.storage_max_object_bytes();
         linker.func_wrap(
             crate::abi::HOST,
             crate::abi::STORAGE_PUT,
-            |mut caller: wasmi::Caller<'_, Session<H>>,
-             key_ptr: i32,
-             key_len: i32,
-             val_ptr: i32,
-             val_len: i32| {
+            move |mut caller: wasmi::Caller<'_, Session<H>>,
+                  key_ptr: i32,
+                  key_len: i32,
+                  val_ptr: i32,
+                  val_len: i32| {
                 let key = read_guest_str(&caller, key_ptr, key_len)?;
-                let val = read_guest_bytes(&caller, val_ptr, val_len)?;
+                let val = read_guest_bytes_bounded(&caller, val_ptr, val_len, max_obj)?;
                 let version = caller
                     .data_mut()
                     .host

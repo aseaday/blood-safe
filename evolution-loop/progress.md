@@ -224,3 +224,28 @@
 - **未运行项与限制**：未在 QEMU 重跑 Hermit 镜像矩阵（Hermit Builder 已对 `capabilities.http`/`data`/`declassifications` 显式拒绝）；`HttpGatewayServer` 尚未挂载 `NetworkBackend`（将在 `S2-05` 接入）。
 - **下一轮（Iteration 12）最小任务**：攻克 **`GAP-007` + `S2-04`（大对象媒体 Storage >4 KiB）** — 扩展 `capabilities.storage` 与宿主存储 ABI 支持 >4 KiB（如最大 64 KiB）大对象读写与租户原子配额（保留 `TenantStorage` M1 来源标签与 Hermit 显式拒绝，必要时写 ADR 0013），补齐允许/拒绝/超配额/恶意 Wasm 替换宿主实测，并在纯 Blood Ghost Core 中实现 `POST /ghost/api/admin/media/upload` 与 `GET /content/media/{key}` 跑通 `03_media_storage.hurl`。
 
+## Iteration 12 — 攻克 `GAP-007` + 完成 `S2-04`：大对象受控 Storage（>4 KiB）与写/删 RBAC（ADR 0013）及 Ghost 媒体契约（2026-12-28）
+
+- **目标**：解决由 `TryGhost/Ghost` 媒体上传/公开读取/删除场景驱动的 `GAP-007`，在不破坏 ABI v2/v3 签名的前提下将 `capabilities.storage.max_object_bytes` 有界上限提升至 64 KiB、新增宿主强制 `write_roles` 写/删角色门禁并接入 `HttpGatewayServer`，再用纯 Blood 实现 Ghost Core `S2-04` 跑通冻结契约 `03_media_storage.hurl`。
+- **核心改动**：
+  - **决策与契约文档**：新增 `docs/adr/0013-large-storage-and-write-rbac.md`，同步更新 `docs/adr/README.md`、`docs/05-manifest-spec.md`、`docs/08-wasm-runtime.md`。
+  - **Aegis 原语演进（策略 / 授权 / 运行时 / 原生 IPC / 网关 / Builder）**：
+    - `src/policy.rs` & `src/lib.rs`：新增 `MAX_STORAGE_OBJECT_BYTES = 65536`（省略 `max_object_bytes` 时仍默认 `min(max_bytes, 4096)` 保持 100% 向后兼容）；新增可选 `capabilities.storage.write_roles`（0–16 个合法角色名）与 `Manifest::storage_allows_write_subject`。
+    - `src/grant.rs` & `src/runtime.rs`：`storage_get`/`storage_put` 及运行时线性内存边界改按 `policy.storage_max_object_bytes()` 校验；`storage_put`/`storage_delete` 在触达 `StorageBackend` 前强制校验 `write_roles`（拒绝时 0 后端写入/删除/配额变更）；维持原子租户配额预留、删除退款与 `TenantStorage` + 对象历史 `sources` 单调继承。
+    - `src/worker.rs`：原生隔离 IPC 对 `STORAGE_PUT` 载荷与回复帧提升至 `MAX_STORAGE_OBJECT_BYTES`（64 KiB），`SECRET_MAC`/`NET_CALL` 仍维持 `MAX_IO_BYTES`（4 KiB）。
+    - `src/http.rs`：`HttpGatewayServer` 新增 `with_storage(&dyn StorageBackend)` 并在 `serve_one()` 绑定至单请求 `Grant`。
+    - `src/bin/aegis-builder.rs`：显式拒绝 >4 KiB `storage_max_object_bytes` 或声明 `storage.write_roles` 的清单打包至 Hermit（附双单测，同时保留 `examples/commerce.yaml` 兼容）。
+  - **安全测试（允许 + 拒绝 + 恶意 Wasm 替换，宿主侧观测）**：
+    - `tests/large_storage.rs`（4 项测试）：覆盖清单校验与默认 4 KiB 兼容、管理员上传/公开读取/删除 8 KiB 对象 + 配额精确记账退款 + `SqliteStorageBackend` 跨重开持久化、超 `max_object_bytes`/超租户 `max_bytes` 原子拒绝与匿名/`member` 0 变更拒绝、以及**恶意 Wasm 在公开路由篡改/删除对象被 `write_roles` 硬阻断（0 变更）**和**高密污点跨 6 KiB 存储对象持久化后仍被 M1 门禁阻断出网（0 出网调用）**。
+  - **Target 2 Ghost CMS Core `S2-04` 纯 Blood 实现**：
+    - `evolution-loop/targets/02-ghost-cms-core/app/{manifest.yaml,aegis.blood,package.blood,lib.blood}`：声明媒体路由与 `storage`（`max_bytes: 262144`、`max_object_bytes: 32768`、`write_roles: [admin, editor]`），重新生成同步 SDK，并在纯 Blood 实现 `POST /ghost/api/admin/media/upload`、`GET /ghost/api/content/media/{key}`、`DELETE /ghost/api/admin/media/{key}`。
+    - `examples/ghost_gateway.rs` & `evolution-loop/targets/02-ghost-cms-core/run-conformance.sh`：挂载持久化 `SqliteStorageBackend`，注入 6400 字节确定性载荷并接入 `03_media_storage.hurl`。
+- **受影响的信任边界与不变量**：
+  - 保持 `I01–I07` 与 `F01–F04` 零退化，ABI v1/v2/v3 签名完全向后兼容；Hermit Builder 显式拒绝大对象/角色扩展并保留 `commerce` 基线可用。
+  - 新增宿主存储防线：即使恶意 Wasm 替换件在公开媒体读取路由中调用 `aegis_storage_put`/`delete`，也会在宿主侧被 `write_roles` 拦截，无法破坏租户对象或配额。
+- **验证命令与结果**：
+  - `cargo fmt && ./evolution-loop/scripts/loop-check.sh && cargo check --locked --no-default-features --lib && cargo fmt --manifest-path platform/hermit/Cargo.toml --check`：**ALL CHECKS PASSED**（含 `tests/large_storage.rs` 4/4、`aegis-builder` 4/4、`tests/declassification.rs` 5/5、`tests/rbac_projection.rs` 4/4、全量 Rust 测试、`orders`/`compute`/`commerce` 回归、Target 1 全量 13/13 Hurl / 157 请求、`ghost_cms` 2/2 Blood 单测及 Target 2 `01` (9) + `02` (5) + `03` (5) 全部通过）。
+- **未运行项与限制**：未在 QEMU 重跑 Hermit 镜像矩阵（Hermit Builder 已对 >4 KiB 存储和 `write_roles` 显式拒绝）；`HttpGatewayServer` 尚未挂载 `NetworkBackend`（将在下一轮 `S2-05` 接入）。
+- **下一轮（Iteration 13）最小任务**：攻克 Target 2 最后一片 **`S2-05`（Publish Webhooks via Network + M1 Flow gate）** — 在 `HttpGatewayServer` 增加 `.with_network(&dyn NetworkBackend)`，为 `ghost_gateway` 挂载受控 Webhook 观测端点（或测试桩），在 Ghost `manifest.yaml` 声明 `network.operations`（`publish_webhook`，`allow_sources: [public, { declassified: publish_post }]`）并在纯 Blood `handle_admin_update_post` 发布后调用 `Network.call("publish_webhook", proj)`，补齐端到端恶意 Wasm 污点外泄 0 出网验证，跑通全部 4/4 Ghost 冻结 Hurl 套件（`01..04`）并将 **Target 2 (`02-ghost-cms-core`) 推进至 `completed`**、切换 `active_target` 至 Target 3 (`03-erp-inventory-invoice`)！
+
+
