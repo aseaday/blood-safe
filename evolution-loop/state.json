@@ -2,7 +2,7 @@
   "version": 1,
   "branch": "iter/oss-driven-primitives",
   "status": "running",
-  "iteration": 3,
+  "iteration": 4,
   "consecutive_failures": 0,
   "active_target": "01-realworld-cms",
   "trigger_tag": "blood-safe-oss-primitive-loop",
@@ -27,7 +27,7 @@
         {
           "id": "S1-02",
           "title": "Identity/Subject auth + Secret token/password primitives (/users, /users/login, /user)",
-          "status": "in_progress",
+          "status": "passed",
           "gaps": ["GAP-002", "GAP-003", "GAP-005", "GAP-004"],
           "acceptance": "Host manages password KDF/verify and bearer token sign/verify without exposing raw secrets to Wasm; auth.hurl and errors_auth.hurl pass 100%."
         },

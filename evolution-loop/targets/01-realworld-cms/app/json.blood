@@ -1,0 +1,247 @@
+namespace conduit_cms
+
+pub fn eq_prefix(buf: [u8], len: i32, expected: [u8]) -> bool {
+    if len < 0 || len != expected.len().to_i32() || expected.len() > buf.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < expected.len() {
+        if buf[i] != expected[i] {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+pub fn eq_slices(a: [u8], alen: u64, b: [u8], blen: u64) -> bool {
+    if alen != blen || alen > a.len() || blen > b.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < alen {
+        if a[i] != b[i] {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+pub fn append_bytes(mut dst: [u8], pos: u64, src: [u8], src_len: u64) -> u64 {
+    let i: u64 = 0
+    let cur: u64 = pos
+    while i < src_len && i < src.len() && cur < dst.len() {
+        dst[cur] = src[i]
+        cur = cur + 1
+        i = i + 1
+    }
+    cur
+}
+
+pub fn append_lit(mut dst: [u8], pos: u64, lit: [u8]) -> u64 {
+    append_bytes(mut dst, pos, lit, lit.len())
+}
+
+pub fn append_json_escaped(mut dst: [u8], pos: u64, src: [u8], src_len: u64) -> u64 {
+    let i: u64 = 0
+    let cur: u64 = pos
+    while i < src_len && i < src.len() && cur + 2 <= dst.len() {
+        let ch: u8 = src[i]
+        if ch == 34 || ch == 92 {
+            dst[cur] = 92
+            dst[cur + 1] = ch
+            cur = cur + 2
+        } else if ch == 10 {
+            dst[cur] = 92
+            dst[cur + 1] = 110
+            cur = cur + 2
+        } else if ch == 13 {
+            dst[cur] = 92
+            dst[cur + 1] = 114
+            cur = cur + 2
+        } else if ch == 9 {
+            dst[cur] = 92
+            dst[cur + 1] = 116
+            cur = cur + 2
+        } else {
+            dst[cur] = ch
+            cur = cur + 1
+        }
+        i = i + 1
+    }
+    cur
+}
+
+pub fn is_ws(ch: u8) -> bool {
+    ch == 32 || ch == 9 || ch == 10 || ch == 13
+}
+
+// Tri-state JSON object field extractor:
+//   >= 0 : string value found (returns unescaped byte length written to `out`)
+//   -1   : field explicitly present with JSON `null`
+//   -2   : field not found (missing)
+pub fn json_get_field(doc: [u8], doc_len: u64, key: [u8], mut out: [u8]) -> i32 {
+    let klen: u64 = key.len()
+    let i: u64 = 0
+    let in_str: bool = false
+    while i < doc_len && i < doc.len() {
+        let ch: u8 = doc[i]
+        if in_str {
+            if ch == 92 && i + 1 < doc_len {
+                i = i + 2
+                continue
+            }
+            if ch == 34 {
+                in_str = false
+            }
+            i = i + 1
+            continue
+        }
+        if ch == 34 {
+            // Candidate string token starting at i.
+            let end_q: u64 = i + 1
+            let matched: bool = true
+            let k: u64 = 0
+            while end_q < doc_len && end_q < doc.len() {
+                let c: u8 = doc[end_q]
+                if c == 92 && end_q + 1 < doc_len {
+                    matched = false
+                    end_q = end_q + 2
+                    continue
+                }
+                if c == 34 {
+                    break
+                }
+                if k >= klen || c != key[k] {
+                    matched = false
+                }
+                k = k + 1
+                end_q = end_q + 1
+            }
+            if end_q >= doc_len || doc[end_q] != 34 {
+                return -2
+            }
+            let p: u64 = end_q + 1
+            while p < doc_len && is_ws(doc[p]) {
+                p = p + 1
+            }
+            if matched && k == klen && p < doc_len && doc[p] == 58 {
+                p = p + 1
+                while p < doc_len && is_ws(doc[p]) {
+                    p = p + 1
+                }
+                if p < doc_len && doc[p] == 34 {
+                    p = p + 1
+                    let w: u64 = 0
+                    while p < doc_len && p < doc.len() {
+                        let vc: u8 = doc[p]
+                        if vc == 34 {
+                            return w.to_i32()
+                        }
+                        if vc == 92 && p + 1 < doc_len {
+                            let esc: u8 = doc[p + 1]
+                            let decoded: u8 = if esc == 110 {
+                                10
+                            } else if esc == 114 {
+                                13
+                            } else if esc == 116 {
+                                9
+                            } else {
+                                esc
+                            }
+                            if w < out.len() {
+                                out[w] = decoded
+                                w = w + 1
+                            }
+                            p = p + 2
+                            continue
+                        }
+                        if w < out.len() {
+                            out[w] = vc
+                            w = w + 1
+                        }
+                        p = p + 1
+                    }
+                    return -2
+                }
+                if p + 4 <= doc_len
+                    && doc[p] == 110
+                    && doc[p + 1] == 117
+                    && doc[p + 2] == 108
+                    && doc[p + 3] == 108
+                {
+                    return -1
+                }
+                return -2
+            }
+            // Advance past this string token.
+            i = end_q + 1
+            continue
+        }
+        i = i + 1
+    }
+    -2
+}
+
+pub fn valid_email(buf: [u8], len: u64) -> bool {
+    if len < 5 || len > buf.len() {
+        return false
+    }
+    let at_count: u64 = 0
+    let at_pos: u64 = 0
+    let i: u64 = 0
+    while i < len {
+        let ch: u8 = buf[i]
+        if ch <= 32 || ch >= 127 {
+            return false
+        }
+        if ch == 64 {
+            at_count = at_count + 1
+            at_pos = i
+        }
+        i = i + 1
+    }
+    if at_count != 1 || at_pos == 0 || at_pos + 3 >= len {
+        return false
+    }
+    let dot_after_at: bool = false
+    let j: u64 = at_pos + 1
+    while j < len {
+        if buf[j] == 46 {
+            if j == at_pos + 1 || j + 1 >= len {
+                return false
+            }
+            dot_after_at = true
+        }
+        j = j + 1
+    }
+    dot_after_at
+}
+
+pub fn build_filter(field: [u8], val: [u8], val_len: u64, mut out: [u8]) -> u64 {
+    let pos: u64 = 0
+    pos = append_lit(mut out, pos, field)
+    pos = append_lit(mut out, pos, b"=")
+    append_bytes(mut out, pos, val, val_len)
+}
+
+test "json_get_field distinguishes string, empty string, null, and missing" {
+    let doc = b"{\"user\":{\"username\":\"alice\",\"bio\":\"\",\"image\":null}}"
+    let out: [u8; 64] = [0; 64]
+    let ulen = json_get_field(doc, doc.len(), b"username", mut out)
+    assert ulen == 5
+    assert eq_prefix(out, ulen, b"alice")
+    assert json_get_field(doc, doc.len(), b"bio", mut out) == 0
+    assert json_get_field(doc, doc.len(), b"image", mut out) == -1
+    assert json_get_field(doc, doc.len(), b"password", mut out) == -2
+}
+
+test "valid_email validates realworld email cases" {
+    assert valid_email(b"a@b.co", 6)
+    assert valid_email(b"auth_123@test.com", 17)
+    assert !valid_email(b"not_an_email", 12)
+    assert !valid_email(b"ea_dup@", 7)
+    assert !valid_email(b"@test.com", 9)
+    assert !valid_email(b"a@b", 3)
+}

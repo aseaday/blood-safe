@@ -63,3 +63,19 @@
   - `cargo check --locked --no-default-features --lib`：通过
 - **未运行项与限制**：`S1-02` 所需的全部 4 个基础设施原语（`GAP-001`/`002`/`003`/`004`/`005`）现已全部就绪，待下轮用 Blood 写完完整注册/登录/更新业务逻辑与全量 `auth.hurl` / `errors_auth.hurl` 契约验证；未重跑 QEMU Hermit 矩阵（Hermit Builder 已对 `capabilities.data` 显式拒绝）。
 - **下一轮（Iteration 4）最小任务**：用 Blood 实现完整的 RealWorld Conduit `POST /api/users`、`POST /api/users/login`、`GET /api/user`、`PUT /api/user`（含可复用 Blood JSON 解析/校验模块与 NIST 800-63B 密码长度规则、空串转 null 规范化），并用官方 `auth.hurl` 与 `errors_auth.hurl` 全量黑盒契约测试验收通过 `S1-02`。
+
+## Iteration 4 — 完成 `S1-02`：纯 Blood 实现 RealWorld 认证与用户接口并通过官方 `auth.hurl` / `errors_auth.hurl`（2026-12-28）
+
+- **目标**：在不改动可信原语底座的前提下，验证 Iteration 1–3 沉淀的 `Http`/`Identity`/`Clock`/`Secret`/`Data` 原语足以纯 Blood 100% 复现 RealWorld Conduit 用户注册、登录、当前用户读取与更新接口，并通过未修改的官方 Hurl 契约套件验收 `S1-02`。
+- **核心改动**：
+  - 纯 Blood 业务模块与清单：`evolution-loop/targets/01-realworld-cms/app/json.blood`（可复用无依赖 JSON 字段提取/三态缺失与 `null` 判定、转义序列化、邮箱校验、Data 过滤器构造及 Blood 单测）、`evolution-loop/targets/01-realworld-cms/app/auth.blood`（`POST /api/users`、`POST /api/users/login`、`GET /api/user`、`PUT /api/user`，含由加盐哈希派生的稳定不可变用户 ID `u_<salt>`、NIST 800-63B 密码长度规则、`bio`/`image` 空串归一化为 `null`、用户名/邮箱唯一性冲突返回 `409`）、`evolution-loop/targets/01-realworld-cms/app/lib.blood`（路由分发）、`evolution-loop/targets/01-realworld-cms/app/manifest.yaml`（声明 5 条 HTTP 路由与预算上限，未扩大信任边界）
+  - 黑盒契约测试运行器与本地网关：`examples/conduit_gateway.rs`（基于可信 `HttpGatewayServer` + `SqliteDataBackend`/`MemoryDataBackend` + `MemorySecretBackend` + `SystemClock` 的零额外依赖本地网关）、`evolution-loop/scripts/hurl_runner.py`（零外部依赖 Python 3 Hurl 执行器，直接运行未修改的上游 `.hurl` 契约文件）、`evolution-loop/targets/01-realworld-cms/run-conformance.sh`（串接 Blood 构建、嵌入式端到端测试、SQLite 持久化网关与上游 `auth.hurl` + `errors_auth.hurl` 契约验收）
+- **受影响的信任边界与不变量**：
+  - 本轮**零底座原语修改**，完全复用了既有 Aegis 信任原语；密码加盐哈希/常量时间校验、会话令牌签发与网关预置 `401` 鉴权、租户隔离和唯一性约束均在可信宿主侧强制执行，Wasm 仅包含纯业务逻辑，未触及任何原始密钥、原始 SQL 或原始 socket。
+- **验证命令与结果**：
+  - `cargo fmt && ./evolution-loop/scripts/loop-check.sh`：全部通过（`cargo fmt`、`clippy --all-targets -D warnings`、全量 `cargo test --locked`、Hermit fmt、`orders`/`compute`/`commerce` 回归 + `01-realworld-cms/run-conformance.sh`）
+  - 上游未修改 Hurl 契约套件（基于真实 Blood 编译 `conduit_cms.wasm` + SQLite 持久化）：
+    - `auth.hurl`：**PASS（20/20 requests）**
+    - `errors_auth.hurl`：**PASS（23/23 requests）**
+- **未运行项与限制**：尚未在 QEMU 上重跑 Hermit 镜像矩阵（本轮未修改底座/Hermit 代码）。
+- **下一轮（Iteration 5）最小任务**：攻克 `S1-03` — 实现 RealWorld Profiles 与关注/取关接口（`GET /api/profiles/{username}`、`POST /api/profiles/{username}/follow`、`DELETE /api/profiles/{username}/follow`），并验证动态路径参数路由匹配与 `follows` 集合在 `Http` + `Data` 原语下是否暴露真实底座缺口；最终跑通上游未修改 `profiles.hurl` 与 `errors_profiles.hurl` 100%。
