@@ -44,6 +44,7 @@ fn generate(policy: &Manifest, out: &Path, allow_existing: bool) -> Result<()> {
     let mut symbols = vec![abi::entry_name(policy)];
     let mut imports = String::new();
     let specs = abi::import_specs(policy);
+    let mut data_fns = Vec::new();
     let mut secret_fns = Vec::new();
     let mut network_fns = Vec::new();
     let mut storage_fns = Vec::new();
@@ -53,8 +54,33 @@ fn generate(policy: &Manifest, out: &Path, allow_existing: bool) -> Result<()> {
     for spec in &specs {
         match spec.name {
             #[cfg(feature = "orders")]
-            abi::ORDER_CENTS => sdk.push_str(&format!(
-                "\nextern service Data {{\n    fn cents(id: i32) -> i64 = \"{}\";\n}}\n",
+            abi::ORDER_CENTS => data_fns.push(format!(
+                "    fn cents(id: i32) -> i64 = \"{}\";",
+                spec.name
+            )),
+            #[cfg(all(feature = "data", not(target_os = "hermit")))]
+            abi::DATA_GET => data_fns.push(format!(
+                "    fn get(col: [u8], id: [u8], mut out: [u8]) -> i32 = \"{}\";",
+                spec.name
+            )),
+            #[cfg(all(feature = "data", not(target_os = "hermit")))]
+            abi::DATA_INSERT => data_fns.push(format!(
+                "    fn insert(col: [u8], id: [u8], doc: [u8]) -> i32 = \"{}\";",
+                spec.name
+            )),
+            #[cfg(all(feature = "data", not(target_os = "hermit")))]
+            abi::DATA_UPDATE => data_fns.push(format!(
+                "    fn update(col: [u8], id: [u8], expected_ver: i32, doc: [u8]) -> i32 = \"{}\";",
+                spec.name
+            )),
+            #[cfg(all(feature = "data", not(target_os = "hermit")))]
+            abi::DATA_DELETE => data_fns.push(format!(
+                "    fn delete(col: [u8], id: [u8]) -> i32 = \"{}\";",
+                spec.name
+            )),
+            #[cfg(all(feature = "data", not(target_os = "hermit")))]
+            abi::DATA_QUERY => data_fns.push(format!(
+                "    fn query(col: [u8], filter: [u8], limit: i32, offset: i32, mut out: [u8]) -> i32 = \"{}\";",
                 spec.name
             )),
             #[cfg(feature = "secrets")]
@@ -139,6 +165,14 @@ fn generate(policy: &Manifest, out: &Path, allow_existing: bool) -> Result<()> {
         imports.push_str(spec.name);
         imports.push('\n');
         symbols.push(spec.name);
+    }
+    if !data_fns.is_empty() {
+        sdk.push_str("\nextern service Data {\n");
+        for line in data_fns {
+            sdk.push_str(&line);
+            sdk.push('\n');
+        }
+        sdk.push_str("}\n");
     }
     if !secret_fns.is_empty() {
         sdk.push_str("\nextern service Secret {\n");

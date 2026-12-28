@@ -10,6 +10,15 @@ capabilities:
         auth: required
     max_request_bytes: 4096
     max_response_bytes: 4096
+  data:
+    isolation: tenant
+    max_record_bytes: 4096
+    max_query_limit: 50
+    collections:
+      - name: users
+        operations: [get, insert, update, query]
+        unique_fields: [username, email]
+        filter_fields: [username, email]
   identity:
     read: [subject, roles]
   clock:
@@ -23,6 +32,6 @@ capabilities:
     isolation: tenant
   compute:
     memory_pages: 128
-    fuel: 300000
-    host_calls: 24
+    fuel: 400000
+    host_calls: 32
     timeout_ms: 2000

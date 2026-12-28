@@ -1,5 +1,10 @@
 use super::{MAX_MODULE_BYTES, Manifest};
-#[cfg(any(feature = "secrets", feature = "network", feature = "storage"))]
+#[cfg(any(
+    feature = "secrets",
+    feature = "network",
+    feature = "storage",
+    feature = "data"
+))]
 use crate::policy::MAX_IO_BYTES;
 #[cfg(feature = "secrets")]
 use crate::secret::MAC_BYTES;
@@ -10,6 +15,38 @@ use wasmi::{Config, Engine, Linker, Module, Store, StoreLimits, StoreLimitsBuild
 pub(crate) trait HostOps {
     #[cfg(feature = "orders")]
     fn read_order(&mut self, id: i32) -> Result<i64>;
+    #[cfg(all(feature = "data", not(target_os = "hermit")))]
+    fn data_get(&mut self, _col: &str, _id: &str) -> Result<Option<Vec<u8>>> {
+        anyhow::bail!("data primitive unavailable")
+    }
+    #[cfg(all(feature = "data", not(target_os = "hermit")))]
+    fn data_insert(&mut self, _col: &str, _id: &str, _doc: &[u8]) -> Result<i32> {
+        anyhow::bail!("data primitive unavailable")
+    }
+    #[cfg(all(feature = "data", not(target_os = "hermit")))]
+    fn data_update(
+        &mut self,
+        _col: &str,
+        _id: &str,
+        _expected_version: u64,
+        _doc: &[u8],
+    ) -> Result<i32> {
+        anyhow::bail!("data primitive unavailable")
+    }
+    #[cfg(all(feature = "data", not(target_os = "hermit")))]
+    fn data_delete(&mut self, _col: &str, _id: &str) -> Result<i32> {
+        anyhow::bail!("data primitive unavailable")
+    }
+    #[cfg(all(feature = "data", not(target_os = "hermit")))]
+    fn data_query(
+        &mut self,
+        _col: &str,
+        _filter: &str,
+        _limit: usize,
+        _offset: usize,
+    ) -> Result<Vec<u8>> {
+        anyhow::bail!("data primitive unavailable")
+    }
     #[cfg(feature = "secrets")]
     fn secret_mac(&mut self, op: &str, msg: &[u8]) -> Result<[u8; MAC_BYTES]>;
     #[cfg(feature = "secrets")]
@@ -77,7 +114,8 @@ struct Session<H> {
     feature = "secrets",
     feature = "network",
     feature = "storage",
-    feature = "http"
+    feature = "http",
+    feature = "data"
 ))]
 fn read_guest_bytes_bounded<H>(
     caller: &wasmi::Caller<'_, Session<H>>,
@@ -107,7 +145,12 @@ fn read_guest_bytes_bounded<H>(
     Ok(data[ptr..end].to_vec())
 }
 
-#[cfg(any(feature = "secrets", feature = "network", feature = "storage"))]
+#[cfg(any(
+    feature = "secrets",
+    feature = "network",
+    feature = "storage",
+    feature = "data"
+))]
 fn read_guest_bytes<H>(
     caller: &wasmi::Caller<'_, Session<H>>,
     ptr: i32,
@@ -116,7 +159,12 @@ fn read_guest_bytes<H>(
     read_guest_bytes_bounded(caller, ptr, len, MAX_IO_BYTES)
 }
 
-#[cfg(any(feature = "secrets", feature = "network", feature = "storage"))]
+#[cfg(any(
+    feature = "secrets",
+    feature = "network",
+    feature = "storage",
+    feature = "data"
+))]
 fn read_guest_str<H>(
     caller: &wasmi::Caller<'_, Session<H>>,
     ptr: i32,
@@ -216,6 +264,137 @@ fn instantiate<H: HostOps>(
                     .map_err(|e| wasmi::Error::new(e.to_string()))
             },
         )?;
+    }
+
+    #[cfg(all(feature = "data", not(target_os = "hermit")))]
+    {
+        use crate::policy::DataOp;
+        let max_rec = policy.data_max_record_bytes();
+        if policy.data_allows_any(DataOp::Get) {
+            linker.func_wrap(
+                crate::abi::HOST,
+                crate::abi::DATA_GET,
+                move |mut caller: wasmi::Caller<'_, Session<H>>,
+                      col_ptr: i32,
+                      col_len: i32,
+                      id_ptr: i32,
+                      id_len: i32,
+                      out_ptr: i32,
+                      out_cap: i32| {
+                    let col = read_guest_str(&caller, col_ptr, col_len)?;
+                    let id = read_guest_str(&caller, id_ptr, id_len)?;
+                    match caller
+                        .data_mut()
+                        .host
+                        .data_get(&col, &id)
+                        .map_err(|e| wasmi::Error::new(e.to_string()))?
+                    {
+                        Some(bytes) => write_guest_bytes_bounded(
+                            &mut caller,
+                            out_ptr,
+                            out_cap,
+                            &bytes,
+                            max_rec,
+                        ),
+                        None => Ok(-1),
+                    }
+                },
+            )?;
+        }
+        if policy.data_allows_any(DataOp::Insert) {
+            linker.func_wrap(
+                crate::abi::HOST,
+                crate::abi::DATA_INSERT,
+                move |mut caller: wasmi::Caller<'_, Session<H>>,
+                      col_ptr: i32,
+                      col_len: i32,
+                      id_ptr: i32,
+                      id_len: i32,
+                      doc_ptr: i32,
+                      doc_len: i32| {
+                    let col = read_guest_str(&caller, col_ptr, col_len)?;
+                    let id = read_guest_str(&caller, id_ptr, id_len)?;
+                    let doc = read_guest_bytes_bounded(&caller, doc_ptr, doc_len, max_rec)?;
+                    caller
+                        .data_mut()
+                        .host
+                        .data_insert(&col, &id, &doc)
+                        .map_err(|e| wasmi::Error::new(e.to_string()))
+                },
+            )?;
+        }
+        if policy.data_allows_any(DataOp::Update) {
+            linker.func_wrap(
+                crate::abi::HOST,
+                crate::abi::DATA_UPDATE,
+                move |mut caller: wasmi::Caller<'_, Session<H>>,
+                      col_ptr: i32,
+                      col_len: i32,
+                      id_ptr: i32,
+                      id_len: i32,
+                      expected_ver: i32,
+                      doc_ptr: i32,
+                      doc_len: i32| {
+                    if expected_ver < 0 {
+                        return Err(wasmi::Error::new("negative expected_version"));
+                    }
+                    let col = read_guest_str(&caller, col_ptr, col_len)?;
+                    let id = read_guest_str(&caller, id_ptr, id_len)?;
+                    let doc = read_guest_bytes_bounded(&caller, doc_ptr, doc_len, max_rec)?;
+                    caller
+                        .data_mut()
+                        .host
+                        .data_update(&col, &id, expected_ver as u64, &doc)
+                        .map_err(|e| wasmi::Error::new(e.to_string()))
+                },
+            )?;
+        }
+        if policy.data_allows_any(DataOp::Delete) {
+            linker.func_wrap(
+                crate::abi::HOST,
+                crate::abi::DATA_DELETE,
+                |mut caller: wasmi::Caller<'_, Session<H>>,
+                 col_ptr: i32,
+                 col_len: i32,
+                 id_ptr: i32,
+                 id_len: i32| {
+                    let col = read_guest_str(&caller, col_ptr, col_len)?;
+                    let id = read_guest_str(&caller, id_ptr, id_len)?;
+                    caller
+                        .data_mut()
+                        .host
+                        .data_delete(&col, &id)
+                        .map_err(|e| wasmi::Error::new(e.to_string()))
+                },
+            )?;
+        }
+        if policy.data_allows_any(DataOp::Query) {
+            linker.func_wrap(
+                crate::abi::HOST,
+                crate::abi::DATA_QUERY,
+                move |mut caller: wasmi::Caller<'_, Session<H>>,
+                      col_ptr: i32,
+                      col_len: i32,
+                      filter_ptr: i32,
+                      filter_len: i32,
+                      limit: i32,
+                      offset: i32,
+                      out_ptr: i32,
+                      out_cap: i32| {
+                    if limit < 0 || offset < 0 {
+                        return Err(wasmi::Error::new("negative query limit or offset"));
+                    }
+                    let col = read_guest_str(&caller, col_ptr, col_len)?;
+                    let filter = read_guest_str(&caller, filter_ptr, filter_len)?;
+                    let bytes = caller
+                        .data_mut()
+                        .host
+                        .data_query(&col, &filter, limit as usize, offset as usize)
+                        .map_err(|e| wasmi::Error::new(e.to_string()))?;
+                    write_guest_bytes_bounded(&mut caller, out_ptr, out_cap, &bytes, max_rec)
+                },
+            )?;
+        }
     }
 
     #[cfg(feature = "secrets")]

@@ -7,6 +7,8 @@ pub mod worker;
 
 pub mod abi;
 pub mod clock;
+#[cfg(all(feature = "data", not(target_os = "hermit")))]
+pub mod data;
 pub mod delegation;
 pub mod flow;
 mod grant;
@@ -33,12 +35,17 @@ pub mod secret;
 #[cfg(feature = "storage")]
 pub mod storage;
 
+#[cfg(all(feature = "data", not(target_os = "hermit")))]
+pub use data::{
+    DataBackend, DataDeleteOutcome, DataWriteOutcome, MemoryDataBackend, SqliteDataBackend,
+};
 pub use grant::{Grant, Order, OrderStore};
 #[cfg(feature = "http")]
 pub use http::{HttpRequest, HttpResponse, HttpRunStats};
 pub use policy::{
-    FlowSourceSpec, HttpMethod, HttpRouteAuth, HttpRoutePolicy, MAX_HTTP_IO_BYTES, MAX_IO_BYTES,
-    Manifest, NetworkOperationPolicy, RecipientSpec, TokenIssuerPolicy,
+    DataCollectionPolicy, DataOp, FlowSourceSpec, HttpMethod, HttpRouteAuth, HttpRoutePolicy,
+    MAX_DATA_QUERY_LIMIT, MAX_DATA_RECORD_BYTES, MAX_HTTP_IO_BYTES, MAX_IO_BYTES, Manifest,
+    NetworkOperationPolicy, RecipientSpec, TokenIssuerPolicy,
 };
 pub use runtime::RunMetrics;
 
@@ -62,6 +69,45 @@ impl HostOps for GrantHost<'_> {
     #[cfg(feature = "orders")]
     fn read_order(&mut self, id: i32) -> Result<i64> {
         self.0.read_order(id)
+    }
+
+    #[cfg(all(feature = "data", not(target_os = "hermit")))]
+    fn data_get(&mut self, col: &str, id: &str) -> Result<Option<Vec<u8>>> {
+        self.0.data_get(col, id)
+    }
+
+    #[cfg(all(feature = "data", not(target_os = "hermit")))]
+    fn data_insert(&mut self, col: &str, id: &str, doc: &[u8]) -> Result<i32> {
+        self.0.data_insert(col, id, doc)?.to_abi_code()
+    }
+
+    #[cfg(all(feature = "data", not(target_os = "hermit")))]
+    fn data_update(
+        &mut self,
+        col: &str,
+        id: &str,
+        expected_version: u64,
+        doc: &[u8],
+    ) -> Result<i32> {
+        self.0
+            .data_update(col, id, expected_version, doc)?
+            .to_abi_code()
+    }
+
+    #[cfg(all(feature = "data", not(target_os = "hermit")))]
+    fn data_delete(&mut self, col: &str, id: &str) -> Result<i32> {
+        Ok(self.0.data_delete(col, id)?.to_abi_code())
+    }
+
+    #[cfg(all(feature = "data", not(target_os = "hermit")))]
+    fn data_query(
+        &mut self,
+        col: &str,
+        filter: &str,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<u8>> {
+        self.0.data_query(col, filter, limit, offset)
     }
 
     #[cfg(feature = "secrets")]
@@ -133,6 +179,45 @@ impl HostOps for HttpGrantHost<'_> {
     #[cfg(feature = "orders")]
     fn read_order(&mut self, id: i32) -> Result<i64> {
         self.grant.read_order(id)
+    }
+
+    #[cfg(all(feature = "data", not(target_os = "hermit")))]
+    fn data_get(&mut self, col: &str, id: &str) -> Result<Option<Vec<u8>>> {
+        self.grant.data_get(col, id)
+    }
+
+    #[cfg(all(feature = "data", not(target_os = "hermit")))]
+    fn data_insert(&mut self, col: &str, id: &str, doc: &[u8]) -> Result<i32> {
+        self.grant.data_insert(col, id, doc)?.to_abi_code()
+    }
+
+    #[cfg(all(feature = "data", not(target_os = "hermit")))]
+    fn data_update(
+        &mut self,
+        col: &str,
+        id: &str,
+        expected_version: u64,
+        doc: &[u8],
+    ) -> Result<i32> {
+        self.grant
+            .data_update(col, id, expected_version, doc)?
+            .to_abi_code()
+    }
+
+    #[cfg(all(feature = "data", not(target_os = "hermit")))]
+    fn data_delete(&mut self, col: &str, id: &str) -> Result<i32> {
+        Ok(self.grant.data_delete(col, id)?.to_abi_code())
+    }
+
+    #[cfg(all(feature = "data", not(target_os = "hermit")))]
+    fn data_query(
+        &mut self,
+        col: &str,
+        filter: &str,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<u8>> {
+        self.grant.data_query(col, filter, limit, offset)
     }
 
     #[cfg(feature = "secrets")]

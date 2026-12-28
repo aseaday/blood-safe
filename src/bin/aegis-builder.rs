@@ -24,6 +24,10 @@ fn plan(policy: &Manifest, wasm: &[u8]) -> Result<Vec<&'static str>> {
         !policy.secrets_password_auth() && !policy.uses_token_issuers(),
         "password auth and token issuers are not yet supported on Hermit"
     );
+    ensure!(
+        !policy.uses_data(),
+        "declarative data primitive is not yet supported on Hermit"
+    );
     aegis::abi::validate(policy, wasm)?;
     let mut features = vec![];
     if policy.reads_orders() {
@@ -278,6 +282,25 @@ capabilities:
                 .unwrap_err()
                 .to_string()
                 .contains("password auth and token issuers are not yet supported on Hermit")
+        );
+        let data_yaml = r#"
+application: dataapp
+capabilities:
+  data:
+    isolation: tenant
+    collections:
+      - name: users
+        operations: [get]
+  compute:
+    memory_pages: 64
+    fuel: 100000
+    host_calls: 10
+"#;
+        assert!(
+            select(data_yaml, pure_v1)
+                .unwrap_err()
+                .to_string()
+                .contains("declarative data primitive is not yet supported on Hermit")
         );
     }
 

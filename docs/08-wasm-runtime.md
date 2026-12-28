@@ -20,6 +20,10 @@
 | 条件导入（ADR 0009） | `env.aegis_clock_now_ms` | `() → i64` | 返回按 `resolution_ms`（≥ 100 ms）向下取整的粗粒度时间戳 |
 | 条件导入（ADR 0009） | `env.aegis_secret_password_hash` / `verify` | `(i32,i32,i32,i32) → i32` | 宿主侧租户隔离加盐 PBKDF2-HMAC-SHA256 哈希与常量时间校验（原始 pepper 不出宿主） |
 | 条件导入（ADR 0009） | `env.aegis_secret_token_issue` | `(i32,i32,i32,i32,i32,i32,i32,i32) → i32` | 按策略 `allowed_roles` 与 `ttl_seconds` 签发租户隔离 HMAC-SHA256 会话令牌 |
+| 条件导入（ADR 0010） | `env.aegis_data_get` / `insert` | `(i32,i32,i32,i32,i32,i32) → i32` | 同租户具名集合按 ID 读写 JSON 对象；`get` 缺失返 `-1`，`insert` 唯一冲突返 `-2`、非 owner 返 `-3` |
+| 条件导入（ADR 0010） | `env.aegis_data_update` | `(i32,i32,i32,i32,i32,i32,i32) → i32` | 支持乐观锁 `expected_version` 与 `owner_scoped` 校验；冲突码 `-1`/`-2`/`-3`/`-4` |
+| 条件导入（ADR 0010） | `env.aegis_data_delete` | `(i32,i32,i32,i32) → i32` | 删除同租户记录（含 `owner_scoped` 校验），返回 `1`（已删）、`0`（不存在）或 `-3`（越权） |
+| 条件导入（ADR 0010） | `env.aegis_data_query` | `(i32,i32,i32,i32,i32,i32,i32,i32) → i32` | 按 `filter_fields` 白名单条件与有界 `limit`/`offset` 倒序分页返回 JSON 数组 |
 
 [ABI 校验器](../src/abi.rs)不禁止全部额外导出，但不向它们授予新权限。只允许指定名称与签名的导入。没有 WASI、直接文件、网络、环境变量、任意 SQL 或原始密钥接口。客体可以自行调用其内部函数，不能依据构造函数恰好执行一次来维护安全状态。
 

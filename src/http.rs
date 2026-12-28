@@ -138,6 +138,8 @@ pub mod gateway {
 
     use super::{HttpRequest, HttpResponse, MAX_HTTP_PATH_BYTES, MAX_HTTP_QUERY_BYTES};
     use crate::clock::{ClockBackend, SystemClock};
+    #[cfg(all(feature = "data", not(target_os = "hermit")))]
+    use crate::data::DataBackend;
     use crate::policy::{HttpMethod, HttpRouteAuth, MAX_HTTP_IO_BYTES};
     #[cfg(feature = "secrets")]
     use crate::secret::SecretBackend;
@@ -308,6 +310,8 @@ pub mod gateway {
         tenant: &'a str,
         wasm: &'a [u8],
         orders: &'a [Order],
+        #[cfg(all(feature = "data", not(target_os = "hermit")))]
+        data: Option<&'a dyn DataBackend>,
         #[cfg(feature = "secrets")]
         secrets: Option<&'a dyn SecretBackend>,
         #[cfg(feature = "secrets")]
@@ -336,12 +340,20 @@ pub mod gateway {
                 tenant,
                 wasm,
                 orders,
+                #[cfg(all(feature = "data", not(target_os = "hermit")))]
+                data: None,
                 #[cfg(feature = "secrets")]
                 secrets: None,
                 #[cfg(feature = "secrets")]
                 token_issuer: None,
                 clock: None,
             })
+        }
+
+        #[cfg(all(feature = "data", not(target_os = "hermit")))]
+        pub fn with_data(mut self, data: &'a dyn DataBackend) -> Self {
+            self.data = Some(data);
+            self
         }
 
         #[cfg(feature = "secrets")]
@@ -488,6 +500,10 @@ pub mod gateway {
             }
             if let Some(clock) = self.clock {
                 grant = grant.with_clock(clock);
+            }
+            #[cfg(all(feature = "data", not(target_os = "hermit")))]
+            if let Some(data) = self.data {
+                grant = grant.with_data(data);
             }
             #[cfg(feature = "secrets")]
             if let Some(secrets) = self.secrets {

@@ -1,9 +1,16 @@
 use crate::Manifest;
 use crate::clock::{ClockBackend, SystemClock, coarsen_ms};
+#[cfg(all(feature = "data", not(target_os = "hermit")))]
+use crate::data::{
+    DataBackend, DataDeleteOutcome, DataWriteOutcome, parse_filter, parse_json_object,
+    validate_record_id,
+};
 use crate::flow::Source as FlowSource;
 use crate::identity::{SessionContext, SessionVerifier, SubjectContext};
 #[cfg(feature = "network")]
 use crate::network::{NetworkBackend, NetworkCallRecord};
+#[cfg(all(feature = "data", not(target_os = "hermit")))]
+use crate::policy::DataOp;
 #[cfg(any(feature = "secrets", feature = "network"))]
 use crate::policy::MAX_IO_BYTES;
 #[cfg(feature = "secrets")]
@@ -39,6 +46,8 @@ pub struct Grant<'a> {
     session: Option<(SessionContext, &'a dyn SessionVerifier)>,
     subject: Option<SubjectContext>,
     clock: Option<&'a dyn ClockBackend>,
+    #[cfg(all(feature = "data", not(target_os = "hermit")))]
+    data: Option<&'a dyn DataBackend>,
     #[cfg(feature = "secrets")]
     secrets: Option<&'a dyn SecretBackend>,
     #[cfg(feature = "network")]
@@ -94,6 +103,13 @@ impl<'a> Grant<'a> {
         self
     }
 
+    /// Bind a declarative generic Data backend (`capabilities.data`).
+    #[cfg(all(feature = "data", not(target_os = "hermit")))]
+    pub fn with_data(mut self, data: &'a dyn DataBackend) -> Self {
+        self.data = Some(data);
+        self
+    }
+
     #[cfg(feature = "secrets")]
     pub fn with_secrets(mut self, secrets: &'a dyn SecretBackend) -> Self {
         self.secrets = Some(secrets);
@@ -123,6 +139,8 @@ impl<'a> Grant<'a> {
             session: None,
             subject: None,
             clock: None,
+            #[cfg(all(feature = "data", not(target_os = "hermit")))]
+            data: None,
             #[cfg(feature = "secrets")]
             secrets: None,
             #[cfg(feature = "network")]
@@ -483,5 +501,146 @@ impl<'a> Grant<'a> {
         )?;
         self.time_left()?;
         Ok(token)
+    }
+
+    #[cfg(all(feature = "data", not(target_os = "hermit")))]
+    pub fn data_get(&self, collection: &str, id: &str) -> Result<Option<Vec<u8>>> {
+        self.time_left()?;
+        let col_policy = self
+            .policy
+            .data_collection(collection)
+            .ok_or_else(|| anyhow::anyhow!("data collection denied"))?;
+        ensure!(col_policy.allows(DataOp::Get), "data.get denied");
+        validate_record_id(id)?;
+        let backend = self
+            .data
+            .ok_or_else(|| anyhow::anyhow!("data backend unavailable"))?;
+        self.reserve_host_call()?;
+        self.record_source(FlowSource::TenantData {
+            tenant: self.tenant.to_owned(),
+            resource: format!("data:{collection}"),
+        });
+        let value = backend.get(self.tenant, collection, id)?;
+        if let Some(ref bytes) = value {
+            ensure!(
+                bytes.len() <= self.policy.data_max_record_bytes(),
+                "stored record exceeds max_record_bytes"
+            );
+        }
+        self.time_left()?;
+        Ok(value)
+    }
+
+    #[cfg(all(feature = "data", not(target_os = "hermit")))]
+    pub fn data_insert(
+        &self,
+        collection: &str,
+        id: &str,
+        raw_doc: &[u8],
+    ) -> Result<DataWriteOutcome> {
+        self.time_left()?;
+        let col_policy = self
+            .policy
+            .data_collection(collection)
+            .ok_or_else(|| anyhow::anyhow!("data collection denied"))?;
+        ensure!(col_policy.allows(DataOp::Insert), "data.insert denied");
+        validate_record_id(id)?;
+        let doc = parse_json_object(raw_doc, self.policy.data_max_record_bytes())?;
+        let backend = self
+            .data
+            .ok_or_else(|| anyhow::anyhow!("data backend unavailable"))?;
+        self.reserve_host_call()?;
+        let owner = self.subject.as_ref().map(|s| s.subject_id());
+        let outcome = backend.insert(self.tenant, col_policy, id, owner, doc)?;
+        self.time_left()?;
+        Ok(outcome)
+    }
+
+    #[cfg(all(feature = "data", not(target_os = "hermit")))]
+    pub fn data_update(
+        &self,
+        collection: &str,
+        id: &str,
+        expected_version: u64,
+        raw_doc: &[u8],
+    ) -> Result<DataWriteOutcome> {
+        self.time_left()?;
+        let col_policy = self
+            .policy
+            .data_collection(collection)
+            .ok_or_else(|| anyhow::anyhow!("data collection denied"))?;
+        ensure!(col_policy.allows(DataOp::Update), "data.update denied");
+        validate_record_id(id)?;
+        let doc = parse_json_object(raw_doc, self.policy.data_max_record_bytes())?;
+        let backend = self
+            .data
+            .ok_or_else(|| anyhow::anyhow!("data backend unavailable"))?;
+        self.reserve_host_call()?;
+        let caller_subject = self.subject.as_ref().map(|s| s.subject_id());
+        let outcome = backend.update(
+            self.tenant,
+            col_policy,
+            id,
+            expected_version,
+            caller_subject,
+            doc,
+        )?;
+        self.time_left()?;
+        Ok(outcome)
+    }
+
+    #[cfg(all(feature = "data", not(target_os = "hermit")))]
+    pub fn data_delete(&self, collection: &str, id: &str) -> Result<DataDeleteOutcome> {
+        self.time_left()?;
+        let col_policy = self
+            .policy
+            .data_collection(collection)
+            .ok_or_else(|| anyhow::anyhow!("data collection denied"))?;
+        ensure!(col_policy.allows(DataOp::Delete), "data.delete denied");
+        validate_record_id(id)?;
+        let backend = self
+            .data
+            .ok_or_else(|| anyhow::anyhow!("data backend unavailable"))?;
+        self.reserve_host_call()?;
+        let caller_subject = self.subject.as_ref().map(|s| s.subject_id());
+        let outcome = backend.delete(self.tenant, col_policy, id, caller_subject)?;
+        self.time_left()?;
+        Ok(outcome)
+    }
+
+    #[cfg(all(feature = "data", not(target_os = "hermit")))]
+    pub fn data_query(
+        &self,
+        collection: &str,
+        raw_filter: &str,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<u8>> {
+        self.time_left()?;
+        let col_policy = self
+            .policy
+            .data_collection(collection)
+            .ok_or_else(|| anyhow::anyhow!("data collection denied"))?;
+        ensure!(col_policy.allows(DataOp::Query), "data.query denied");
+        ensure!(
+            (1..=self.policy.data_max_query_limit()).contains(&limit),
+            "data.query limit out of range"
+        );
+        let filters = parse_filter(raw_filter, &col_policy.filter_fields)?;
+        let backend = self
+            .data
+            .ok_or_else(|| anyhow::anyhow!("data backend unavailable"))?;
+        self.reserve_host_call()?;
+        self.record_source(FlowSource::TenantData {
+            tenant: self.tenant.to_owned(),
+            resource: format!("data:{collection}"),
+        });
+        let bytes = backend.query(self.tenant, collection, &filters, limit, offset)?;
+        ensure!(
+            bytes.len() <= self.policy.data_max_record_bytes(),
+            "data.query response exceeds max_record_bytes"
+        );
+        self.time_left()?;
+        Ok(bytes)
     }
 }

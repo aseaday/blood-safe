@@ -18,6 +18,16 @@ pub const HOST: &str = "env";
 
 #[cfg(feature = "orders")]
 pub const ORDER_CENTS: &str = "aegis_order_cents";
+#[cfg(all(feature = "data", not(target_os = "hermit")))]
+pub const DATA_GET: &str = "aegis_data_get";
+#[cfg(all(feature = "data", not(target_os = "hermit")))]
+pub const DATA_INSERT: &str = "aegis_data_insert";
+#[cfg(all(feature = "data", not(target_os = "hermit")))]
+pub const DATA_UPDATE: &str = "aegis_data_update";
+#[cfg(all(feature = "data", not(target_os = "hermit")))]
+pub const DATA_DELETE: &str = "aegis_data_delete";
+#[cfg(all(feature = "data", not(target_os = "hermit")))]
+pub const DATA_QUERY: &str = "aegis_data_query";
 #[cfg(feature = "secrets")]
 pub const SECRET_MAC: &str = "aegis_secret_mac";
 #[cfg(feature = "secrets")]
@@ -58,7 +68,7 @@ pub struct ImportSpec {
 
 /// Active ABI version for a deployment manifest:
 /// - 3 when structured HTTP gateway capability (`capabilities.http`) is authorized;
-/// - 2 when any bounded linear-memory primitive (secrets, network, storage, identity) or clock is authorized;
+/// - 2 when any bounded linear-memory primitive (secrets, network, storage, identity, data) or clock is authorized;
 /// - 1 for scalar-only policies.
 pub fn version(policy: &Manifest) -> u32 {
     if policy.uses_http() {
@@ -68,6 +78,7 @@ pub fn version(policy: &Manifest) -> u32 {
         || policy.uses_storage()
         || policy.uses_identity()
         || policy.uses_clock()
+        || policy.uses_data()
     {
         VERSION_V2
     } else {
@@ -102,6 +113,50 @@ pub fn import_specs(policy: &Manifest) -> Vec<ImportSpec> {
             permission: "orders.read",
             needs_memory: false,
         });
+    }
+    #[cfg(all(feature = "data", not(target_os = "hermit")))]
+    {
+        use crate::policy::DataOp;
+        if policy.data_allows_any(DataOp::Get) {
+            specs.push(ImportSpec {
+                name: DATA_GET,
+                signature: "(i32,i32,i32,i32,i32,i32)->i32",
+                permission: "data.get",
+                needs_memory: true,
+            });
+        }
+        if policy.data_allows_any(DataOp::Insert) {
+            specs.push(ImportSpec {
+                name: DATA_INSERT,
+                signature: "(i32,i32,i32,i32,i32,i32)->i32",
+                permission: "data.insert",
+                needs_memory: true,
+            });
+        }
+        if policy.data_allows_any(DataOp::Update) {
+            specs.push(ImportSpec {
+                name: DATA_UPDATE,
+                signature: "(i32,i32,i32,i32,i32,i32,i32)->i32",
+                permission: "data.update",
+                needs_memory: true,
+            });
+        }
+        if policy.data_allows_any(DataOp::Delete) {
+            specs.push(ImportSpec {
+                name: DATA_DELETE,
+                signature: "(i32,i32,i32,i32)->i32",
+                permission: "data.delete",
+                needs_memory: true,
+            });
+        }
+        if policy.data_allows_any(DataOp::Query) {
+            specs.push(ImportSpec {
+                name: DATA_QUERY,
+                signature: "(i32,i32,i32,i32,i32,i32,i32,i32)->i32",
+                permission: "data.query",
+                needs_memory: true,
+            });
+        }
     }
     #[cfg(feature = "secrets")]
     {
@@ -238,6 +293,53 @@ fn matches_import_signature(name: &str, ty: &ExternType) -> bool {
     match name {
         #[cfg(feature = "orders")]
         ORDER_CENTS => func.params() == [ValType::I32] && func.results() == [ValType::I64],
+        #[cfg(all(feature = "data", not(target_os = "hermit")))]
+        DATA_GET | DATA_INSERT => {
+            func.params()
+                == [
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I32,
+                ]
+                && func.results() == [ValType::I32]
+        }
+        #[cfg(all(feature = "data", not(target_os = "hermit")))]
+        DATA_UPDATE => {
+            func.params()
+                == [
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I32,
+                ]
+                && func.results() == [ValType::I32]
+        }
+        #[cfg(all(feature = "data", not(target_os = "hermit")))]
+        DATA_DELETE => {
+            func.params() == [ValType::I32, ValType::I32, ValType::I32, ValType::I32]
+                && func.results() == [ValType::I32]
+        }
+        #[cfg(all(feature = "data", not(target_os = "hermit")))]
+        DATA_QUERY => {
+            func.params()
+                == [
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I32,
+                ]
+                && func.results() == [ValType::I32]
+        }
         #[cfg(feature = "secrets")]
         SECRET_MAC => {
             func.params()

@@ -361,6 +361,20 @@ fn blood_compiled_conduit_cms_serves_tags_route_end_to_end() {
     secrets
         .provision("conduit-tenant", "session", b"conduit-session-key".to_vec())
         .unwrap();
+    let data = Arc::new(aegis::MemoryDataBackend::new());
+    {
+        let seed_orders: [Order; 0] = [];
+        let seed_grant = Grant::new(&policy, "conduit-tenant", &seed_orders)
+            .unwrap()
+            .with_data(data.as_ref());
+        seed_grant
+            .data_insert(
+                "users",
+                "alice",
+                br#"{"username":"alice","email":"alice@test.com","bio":"Hello Blood","image":null}"#,
+            )
+            .unwrap();
+    }
     let clock = Arc::new(FixedClock::new(1_700_000_000_000));
     let valid_token = secrets
         .issue_token(
@@ -375,6 +389,7 @@ fn blood_compiled_conduit_cms_serves_tags_route_end_to_end() {
 
     let server_policy = Arc::clone(&policy);
     let server_wasm = Arc::clone(&wasm);
+    let server_data = Arc::clone(&data);
     let server_secrets = Arc::clone(&secrets);
     let server_clock = Arc::clone(&clock);
     let (tx, rx) = std::sync::mpsc::channel();
@@ -388,6 +403,7 @@ fn blood_compiled_conduit_cms_serves_tags_route_end_to_end() {
             &orders,
         )
         .unwrap()
+        .with_data(server_data.as_ref())
         .with_secrets(server_secrets.as_ref())
         .with_token_issuer("session")
         .with_clock(server_clock.as_ref());
@@ -432,7 +448,7 @@ fn blood_compiled_conduit_cms_serves_tags_route_end_to_end() {
     );
     assert!(resp3.contains(r#"{"errors":{"token":["is missing"]}}"#));
 
-    // 4. GET /api/user with valid token -> 200 OK with Blood-assembled RealWorld user object & fresh verifiable token
+    // 4. GET /api/user with valid token -> 200 OK reading persisted user via Data.get
     let resp4 = send(format!(
         "GET /api/user HTTP/1.1\r\nHost: localhost\r\nAuthorization: Token {valid_token}\r\n\r\n"
     ));
@@ -442,8 +458,8 @@ fn blood_compiled_conduit_cms_serves_tags_route_end_to_end() {
     let user = parsed4["user"].as_object().expect("user object");
     assert_eq!(user.len(), 5);
     assert_eq!(user["username"], "alice");
-    assert_eq!(user["email"], "alice@conduit.local");
-    assert!(user["bio"].is_null());
+    assert_eq!(user["email"], "alice@test.com");
+    assert_eq!(user["bio"], "Hello Blood");
     assert!(user["image"].is_null());
     let reissued = user["token"].as_str().expect("reissued token");
     let verified = secrets

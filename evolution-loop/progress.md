@@ -46,3 +46,20 @@
   - `cargo check --locked --no-default-features --lib`：通过
 - **未运行项与限制**：`S1-02` 标为 `in_progress`（完整 `/api/users`、`/api/users/login`、`/api/user` 读写持久化依赖 `GAP-004` 通用声明式 Data 集合原语）；未重跑 QEMU Hermit 启动矩阵（Hermit Builder 已对新能力显式拒绝）。
 - **下一轮（Iteration 3）最小任务**：攻克 `GAP-004` — 设计并落地 **声明式通用 Data 资源原语**（支持 Manifest 声明资源集合、唯一约束/索引过滤与参数化 SQLite/内存执行，绝不开放任意 SQL），并驱动 `S1-02` 通过全部 `auth.hurl` 与 `errors_auth.hurl` 契约用例。
+
+## Iteration 3 — 攻克 `GAP-004`：声明式通用 Data 资源原语（内存 + 参数化 SQLite，零任意 SQL）（2026-12-28）
+
+- **目标**：解决 `GAP-004`，在不暴露任何原始 SQL 的前提下为 CMS/ERP 业务提供声明式多集合 CRUD、唯一约束、白名单过滤分页、宿主强制 `owner_scoped` 所有权隔离与 CAS 乐观锁，并在 Blood `conduit_cms` 中端到端实测持久化用户读取。
+- **核心改动**：
+  - 决策与契约文档：`docs/adr/0010-declarative-data-primitive.md`、`docs/adr/README.md`、`docs/05-manifest-spec.md`、`docs/08-wasm-runtime.md`
+  - 新原语与双后端：`Cargo.toml`（新增默认可选特性 `data`，零新增第三方 crate）、`src/data.rs`（`DataBackend`、`MemoryDataBackend`、`SqliteDataBackend`（`PRAGMA trusted_schema = OFF; synchronous = FULL;` + 严格参数化 SQL）、唯一约束、CAS 版本号、`owner_scoped` 校验、白名单过滤分页）
+  - 策略、ABI、运行时与网关：`src/policy.rs`（`capabilities.data`）、`src/abi.rs`（5 个条件导入 `aegis_data_get`/`insert`/`update`/`delete`/`query`）、`src/grant.rs`（预算扣减、撤销复查、M1 `TenantData` 污点传播）、`src/runtime.rs`、`src/lib.rs`、`src/http.rs`（`HttpGatewayServer::with_data`）
+  - 工具链与平台一致性：`src/bin/aegis-sdk.rs`（合并生成 `extern service Data` 且保持既有 `orders`/`commerce` 字节不变）、`src/bin/aegis-builder.rs`（Hermit 打包显式拒绝 `capabilities.data` + 单测）
+  - 安全测试与 Blood 接入：`tests/data_primitive.rs`、`tests/http_gateway.rs`、`evolution-loop/targets/01-realworld-cms/app/`（`GET /api/user` 通过 `Data.get(b"users", ...)` 真实读取宿主持久化记录并在 Blood 侧解析组装 JSON 响应）
+- **受影响的信任边界与不变量**：
+  - 保持 `I01–I07` 与 `F01–F04` 零退化；绝不开放任意 SQL；未授权集合/操作/过滤字段在进入后端前即拒绝（后端访问计数为 0）；`owner_scoped` 集合由宿主自动绑定 `SubjectContext`，即使替换成恶意 Wasm 也无法删改他人记录；读取/查询操作自动打上 M1 `TenantData` 污点，阻止经未批准 `Network` 外发。
+- **验证命令与结果**：
+  - `./evolution-loop/scripts/loop-check.sh`：全部通过（`cargo fmt`、`clippy -D warnings`、63 项 Rust 测试、Hermit fmt、`orders`/`compute`/`commerce` 回归 + `01-realworld-cms/run-conformance.sh` Blood 端到端测试）
+  - `cargo check --locked --no-default-features --lib`：通过
+- **未运行项与限制**：`S1-02` 所需的全部 4 个基础设施原语（`GAP-001`/`002`/`003`/`004`/`005`）现已全部就绪，待下轮用 Blood 写完完整注册/登录/更新业务逻辑与全量 `auth.hurl` / `errors_auth.hurl` 契约验证；未重跑 QEMU Hermit 矩阵（Hermit Builder 已对 `capabilities.data` 显式拒绝）。
+- **下一轮（Iteration 4）最小任务**：用 Blood 实现完整的 RealWorld Conduit `POST /api/users`、`POST /api/users/login`、`GET /api/user`、`PUT /api/user`（含可复用 Blood JSON 解析/校验模块与 NIST 800-63B 密码长度规则、空串转 null 规范化），并用官方 `auth.hurl` 与 `errors_auth.hurl` 全量黑盒契约测试验收通过 `S1-02`。

@@ -10,6 +10,12 @@ pub const MAX_IO_BYTES: usize = 4096;
 pub const MAX_HTTP_IO_BYTES: usize = 65536;
 /// Maximum number of explicit HTTP routes permitted in one deployment manifest.
 pub const MAX_HTTP_ROUTES: usize = 128;
+/// Maximum JSON record / query response size for declarative Data primitive (64 KiB).
+pub const MAX_DATA_RECORD_BYTES: usize = 65536;
+/// Maximum query page size permitted by declarative Data primitive.
+pub const MAX_DATA_QUERY_LIMIT: usize = 100;
+/// Maximum number of declared collections in one deployment manifest.
+pub const MAX_DATA_COLLECTIONS: usize = 64;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -35,6 +41,7 @@ struct Kernel {
 #[serde(deny_unknown_fields)]
 struct Capabilities {
     database: Option<Database>,
+    data: Option<RawData>,
     secrets: Option<RawSecrets>,
     network: Option<RawNetwork>,
     storage: Option<RawStorage>,
@@ -42,6 +49,70 @@ struct Capabilities {
     identity: Option<RawIdentity>,
     clock: Option<RawClock>,
     pub(crate) compute: Budget,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Ord, PartialOrd)]
+#[serde(rename_all = "snake_case")]
+pub enum DataOp {
+    Get,
+    Insert,
+    Update,
+    Delete,
+    Query,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawDataCollection {
+    name: String,
+    operations: Vec<DataOp>,
+    #[serde(default)]
+    unique_fields: Vec<String>,
+    #[serde(default)]
+    filter_fields: Vec<String>,
+    #[serde(default)]
+    owner_scoped: bool,
+}
+
+fn default_data_record_bytes() -> usize {
+    16384
+}
+
+fn default_data_query_limit() -> usize {
+    50
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawData {
+    isolation: Isolation,
+    collections: Vec<RawDataCollection>,
+    #[serde(default = "default_data_record_bytes")]
+    max_record_bytes: usize,
+    #[serde(default = "default_data_query_limit")]
+    max_query_limit: usize,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DataCollectionPolicy {
+    pub name: String,
+    pub operations: BTreeSet<DataOp>,
+    pub unique_fields: Vec<String>,
+    pub filter_fields: Vec<String>,
+    pub owner_scoped: bool,
+}
+
+impl DataCollectionPolicy {
+    pub fn allows(&self, op: DataOp) -> bool {
+        self.operations.contains(&op)
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct DataPolicy {
+    pub(crate) collections: Vec<DataCollectionPolicy>,
+    pub(crate) max_record_bytes: usize,
+    pub(crate) max_query_limit: usize,
 }
 
 #[derive(Deserialize)]
@@ -437,6 +508,7 @@ fn valid_identifier(value: &str) -> bool {
 pub struct Manifest {
     application: String,
     pub(crate) read_orders: bool,
+    pub(crate) data: DataPolicy,
     pub(crate) secrets: SecretsPolicy,
     pub(crate) network: NetworkPolicy,
     pub(crate) storage: StoragePolicy,
@@ -453,6 +525,21 @@ impl Manifest {
     }
     pub fn reads_orders(&self) -> bool {
         self.read_orders
+    }
+    pub fn uses_data(&self) -> bool {
+        !self.data.collections.is_empty()
+    }
+    pub fn data_collection(&self, name: &str) -> Option<&DataCollectionPolicy> {
+        self.data.collections.iter().find(|c| c.name == name)
+    }
+    pub fn data_allows_any(&self, op: DataOp) -> bool {
+        self.data.collections.iter().any(|c| c.allows(op))
+    }
+    pub fn data_max_record_bytes(&self) -> usize {
+        self.data.max_record_bytes
+    }
+    pub fn data_max_query_limit(&self) -> usize {
+        self.data.max_query_limit
     }
     pub fn uses_secret_mac(&self) -> bool {
         !self.secrets.operations.is_empty()
@@ -581,6 +668,66 @@ impl Manifest {
         ensure!(
             !read_orders || cfg!(feature = "orders"),
             "orders component unavailable"
+        );
+
+        let mut data = DataPolicy::default();
+        if let Some(raw) = policy.capabilities.data {
+            ensure!(
+                matches!(raw.isolation, Isolation::Tenant),
+                "invalid data isolation"
+            );
+            ensure!(
+                !raw.collections.is_empty() && raw.collections.len() <= MAX_DATA_COLLECTIONS,
+                "invalid data collections"
+            );
+            ensure!(
+                (1..=MAX_DATA_RECORD_BYTES).contains(&raw.max_record_bytes),
+                "invalid data max_record_bytes"
+            );
+            ensure!(
+                (1..=MAX_DATA_QUERY_LIMIT).contains(&raw.max_query_limit),
+                "invalid data max_query_limit"
+            );
+            let mut seen_cols = BTreeSet::new();
+            for col in raw.collections {
+                ensure!(valid_identifier(&col.name), "invalid data collection name");
+                ensure!(
+                    seen_cols.insert(col.name.clone()),
+                    "duplicate data collection name"
+                );
+                ensure!(
+                    !col.operations.is_empty(),
+                    "data collection must authorize at least one operation"
+                );
+                let operations: BTreeSet<DataOp> = col.operations.into_iter().collect();
+                let mut unique_fields = Vec::with_capacity(col.unique_fields.len());
+                for field in col.unique_fields {
+                    ensure!(valid_identifier(&field), "invalid data unique field name");
+                    if !unique_fields.contains(&field) {
+                        unique_fields.push(field);
+                    }
+                }
+                let mut filter_fields = Vec::with_capacity(col.filter_fields.len());
+                for field in col.filter_fields {
+                    ensure!(valid_identifier(&field), "invalid data filter field name");
+                    if !filter_fields.contains(&field) {
+                        filter_fields.push(field);
+                    }
+                }
+                data.collections.push(DataCollectionPolicy {
+                    name: col.name,
+                    operations,
+                    unique_fields,
+                    filter_fields,
+                    owner_scoped: col.owner_scoped,
+                });
+            }
+            data.max_record_bytes = raw.max_record_bytes;
+            data.max_query_limit = raw.max_query_limit;
+        }
+        ensure!(
+            data.collections.is_empty() || cfg!(all(feature = "data", not(target_os = "hermit"))),
+            "data component unavailable"
         );
 
         let mut secrets = SecretsPolicy::default();
@@ -772,6 +919,7 @@ impl Manifest {
             application: policy.application,
             kernel: policy.kernel,
             read_orders,
+            data,
             secrets,
             network,
             storage,
