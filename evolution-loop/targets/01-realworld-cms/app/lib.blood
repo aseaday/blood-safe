@@ -8,8 +8,7 @@ pub fn handle() -> i32 needs { Http, Data, Identity, Clock, Secret } {
     let plen = Http.path(mut path_buf)
 
     if eq_prefix(method_buf, mlen, b"GET") && eq_prefix(path_buf, plen, b"/api/tags") {
-        let _ = Http.respond(200, b"{\"tags\":[]}")
-        return 0
+        return handle_get_tags()
     }
 
     if eq_prefix(method_buf, mlen, b"POST") && eq_prefix(path_buf, plen, b"/api/users") {

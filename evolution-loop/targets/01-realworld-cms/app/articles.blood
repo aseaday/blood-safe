@@ -516,8 +516,239 @@ pub fn handle_list_articles(query: [u8], qlen: u64) -> i32 needs { Http, Data, I
     0
 }
 
-pub fn handle_articles_feed(_query: [u8], _qlen: u64) -> i32 needs { Http } {
-    let _ = Http.respond(200, b"{\"articles\":[],\"articlesCount\":0}")
+// Check whether `follow_arr` (JSON array of `{"follower_id":...,"followee_id":...}`) contains `target_id`.
+pub fn follow_list_contains(
+    follow_arr: [u8],
+    flen: u64,
+    target_id: [u8],
+    tlen: u64,
+) -> bool {
+    let cursor: u64 = 0
+    let fid: [u8; 128] = [0; 128]
+    while cursor < flen {
+        let s = json_find_obj_start(follow_arr, flen, cursor)
+        if s < 0 {
+            break
+        }
+        let e = json_find_obj_end(follow_arr, flen, s.to_u64())
+        if e < 0 {
+            break
+        }
+        let s_u: u64 = s.to_u64()
+        let e_u: u64 = e.to_u64()
+        let got = json_get_field(follow_arr[s_u..e_u], e_u - s_u, b"followee_id", mut fid)
+        if got > 0 && eq_slices(fid, got.to_u64(), target_id, tlen) {
+            return true
+        }
+        cursor = e_u
+    }
+    false
+}
+
+// Check whether a compact JSON array of quoted string tokens (e.g. `["a","b"]` or `"a","b"`)
+// already contains exact raw quoted token `tok[0..tok_len]` (including surrounding quotes).
+pub fn json_str_list_contains_quoted(
+    buf: [u8],
+    blen: u64,
+    tok: [u8],
+    tok_len: u64,
+) -> bool {
+    let p: u64 = 0
+    while p < blen && p < buf.len() {
+        if buf[p] == 34 {
+            let start: u64 = p
+            p = p + 1
+            while p < blen && p < buf.len() {
+                let c: u8 = buf[p]
+                if c == 92 && p + 1 < blen {
+                    p = p + 2
+                    continue
+                }
+                if c == 34 {
+                    p = p + 1
+                    break
+                }
+                p = p + 1
+            }
+            if p - start == tok_len && eq_slices(buf[start..p], p - start, tok, tok_len) {
+                return true
+            }
+            continue
+        }
+        p = p + 1
+    }
+    false
+}
+
+pub fn collect_unique_tags(
+    articles_arr: [u8],
+    alen: u64,
+    mut out: [u8],
+) -> u64 {
+    let pos: u64 = append_lit(mut out, 0, b"{\"tags\":[")
+    let list_start: u64 = pos
+    let tag_count: u64 = 0
+    let cursor: u64 = 0
+    let tags_buf: [u8; 512] = [0; 512]
+    while cursor < alen {
+        let s = json_find_obj_start(articles_arr, alen, cursor)
+        if s < 0 {
+            break
+        }
+        let e = json_find_obj_end(articles_arr, alen, s.to_u64())
+        if e < 0 {
+            break
+        }
+        let s_u: u64 = s.to_u64()
+        let e_u: u64 = e.to_u64()
+        let tlen = json_get_str_array(articles_arr[s_u..e_u], e_u - s_u, b"tag_list", mut tags_buf)
+        if tlen >= 2 {
+            let tlen_u: u64 = tlen.to_u64()
+            let p: u64 = 0
+            while p < tlen_u {
+                if tags_buf[p] == 34 {
+                    let ts: u64 = p
+                    p = p + 1
+                    while p < tlen_u {
+                        let c: u8 = tags_buf[p]
+                        if c == 92 && p + 1 < tlen_u {
+                            p = p + 2
+                            continue
+                        }
+                        if c == 34 {
+                            p = p + 1
+                            break
+                        }
+                        p = p + 1
+                    }
+                    let te: u64 = p
+                    let tok_len: u64 = te - ts
+                    if tok_len >= 2
+                        && !json_str_list_contains_quoted(
+                            out[list_start..pos],
+                            pos - list_start,
+                            tags_buf[ts..te],
+                            tok_len,
+                        )
+                    {
+                        if tag_count > 0 {
+                            pos = append_lit(mut out, pos, b",")
+                        }
+                        pos = append_bytes(mut out, pos, tags_buf[ts..te], tok_len)
+                        tag_count = tag_count + 1
+                    }
+                    continue
+                }
+                p = p + 1
+            }
+        }
+        cursor = e_u
+    }
+    append_lit(mut out, pos, b"]}")
+}
+
+pub fn handle_articles_feed(query: [u8], qlen: u64) -> i32 needs { Http, Data, Identity } {
+    let subj: [u8; 128] = [0; 128]
+    let vlen = Identity.subject(mut subj)
+    if vlen <= 0 {
+        let _ = Http.respond(401, b"{\"errors\":{\"token\":[\"is missing\"]}}")
+        return 0
+    }
+    let vlen_u: u64 = vlen.to_u64()
+
+    let limit: i64 = 20
+    let lim_str: [u8; 32] = [0; 32]
+    let lslen = query_get_param(query, qlen, b"limit", mut lim_str)
+    if lslen > 0 {
+        let parsed = parse_u64_dec(lim_str, lslen.to_u64())
+        if parsed >= 0 {
+            limit = if parsed > 50 { 50 } else { parsed }
+        }
+    }
+
+    let offset: i64 = 0
+    let off_str: [u8; 32] = [0; 32]
+    let oslen = query_get_param(query, qlen, b"offset", mut off_str)
+    if oslen > 0 {
+        let parsed = parse_u64_dec(off_str, oslen.to_u64())
+        if parsed >= 0 {
+            offset = parsed
+        }
+    }
+
+    let ffilter: [u8; 256] = [0; 256]
+    let fflen = build_filter(b"follower_id", subj, vlen_u, mut ffilter)
+    let follows_buf: [u8; 8192] = [0; 8192]
+    let fbuf_len = Data.query(b"follows", ffilter[0..fflen], 50, 0, mut follows_buf)
+    if fbuf_len <= 2 {
+        let _ = Http.respond(200, b"{\"articles\":[],\"articlesCount\":0}")
+        return 0
+    }
+    let fbuf_u: u64 = fbuf_len.to_u64()
+
+    let qbuf: [u8; 32768] = [0; 32768]
+    let qrlen = Data.query(b"articles", b"", 50, 0, mut qbuf)
+    if qrlen <= 2 {
+        let _ = Http.respond(200, b"{\"articles\":[],\"articlesCount\":0}")
+        return 0
+    }
+    let qrlen_u: u64 = qrlen.to_u64()
+
+    let out: [u8; 32768] = [0; 32768]
+    let pos: u64 = append_lit(mut out, 0, b"{\"articles\":[")
+    let total: i64 = 0
+    let emitted: i64 = 0
+    let cursor: u64 = 0
+    let aid: [u8; 128] = [0; 128]
+    while cursor < qrlen_u {
+        let s = json_find_obj_start(qbuf, qrlen_u, cursor)
+        if s < 0 {
+            break
+        }
+        let e = json_find_obj_end(qbuf, qrlen_u, s.to_u64())
+        if e < 0 {
+            break
+        }
+        let s_u: u64 = s.to_u64()
+        let e_u: u64 = e.to_u64()
+        let aid_len = json_get_field(qbuf[s_u..e_u], e_u - s_u, b"author_id", mut aid)
+        if aid_len > 0 && follow_list_contains(follows_buf, fbuf_u, aid, aid_len.to_u64()) {
+            if total >= offset && emitted < limit {
+                if emitted > 0 {
+                    pos = append_lit(mut out, pos, b",")
+                }
+                pos = append_article_json(
+                    mut out,
+                    pos,
+                    qbuf[s_u..e_u],
+                    e_u - s_u,
+                    false,
+                    subj,
+                    vlen_u,
+                )
+                emitted = emitted + 1
+            }
+            total = total + 1
+        }
+        cursor = e_u
+    }
+    pos = append_lit(mut out, pos, b"],\"articlesCount\":")
+    pos = append_i64_dec(mut out, pos, total)
+    pos = append_lit(mut out, pos, b"}")
+    let _ = Http.respond(200, out[0..pos])
+    0
+}
+
+pub fn handle_get_tags() -> i32 needs { Http, Data } {
+    let qbuf: [u8; 32768] = [0; 32768]
+    let qrlen = Data.query(b"articles", b"", 50, 0, mut qbuf)
+    if qrlen <= 2 {
+        let _ = Http.respond(200, b"{\"tags\":[]}")
+        return 0
+    }
+    let out: [u8; 4096] = [0; 4096]
+    let pos = collect_unique_tags(qbuf, qrlen.to_u64(), mut out)
+    let _ = Http.respond(200, out[0..pos])
     0
 }
 
@@ -556,4 +787,17 @@ test "build_article_doc roundtrips core article fields" {
     assert json_get_field(out, len, b"slug", mut val) == 11
     assert json_get_i64(out, len, b"updated_at_ms") == 1700000000001
     assert json_get_str_array(out, len, b"tag_list", mut val) == 9
+}
+
+test "collect_unique_tags deduplicates exact tags without substring false positives" {
+    let arr = b"[{\"tag_list\":[\"rust\",\"rs\"]},{\"tag_list\":[\"rust\",\"blood\"]}]"
+    let out: [u8; 256] = [0; 256]
+    let n = collect_unique_tags(arr, arr.len(), mut out)
+    assert eq_prefix(out, n.to_i32(), b"{\"tags\":[\"rust\",\"rs\",\"blood\"]}")
+}
+
+test "follow_list_contains matches followee_id accurately" {
+    let arr = b"[{\"follower_id\":\"u_1\",\"followee_id\":\"u_celeb\"}]"
+    assert follow_list_contains(arr, arr.len(), b"u_celeb", 7)
+    assert !follow_list_contains(arr, arr.len(), b"u_other", 7)
 }

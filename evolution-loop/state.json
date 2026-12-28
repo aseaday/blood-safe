@@ -2,7 +2,7 @@
   "version": 1,
   "branch": "iter/oss-driven-primitives",
   "status": "running",
-  "iteration": 6,
+  "iteration": 7,
   "consecutive_failures": 0,
   "active_target": "01-realworld-cms",
   "trigger_tag": "blood-safe-oss-primitive-loop",
@@ -48,7 +48,7 @@
         {
           "id": "S1-05",
           "title": "Articles listing, filtering, pagination, feed & tags (/articles, /articles/feed, /tags)",
-          "status": "pending",
+          "status": "passed",
           "gaps": ["GAP-004"],
           "acceptance": "Indexed/bounded query filters and pagination in Data primitive without exposing raw SQL; feed.hurl, pagination.hurl, and tags.hurl pass 100%."
         },

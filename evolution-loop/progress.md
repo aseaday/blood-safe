@@ -121,3 +121,20 @@
     - `auth.hurl`（20）、`errors_auth.hurl`（23）、`profiles.hurl`（7）、`errors_profiles.hurl`（6）、`articles.hurl`（17）、`errors_articles.hurl`（20）、`pagination.hurl`（7）— 全部 **PASS**。
 - **未运行项与限制**：`errors_authorization.hurl` 同时包含文章与评论 403 测试，因此完整文件验收放在 `S1-06`（文章部分 403 与恶意 Wasm 所有权隔离已在本轮 Rust 测试中端到端验证）；未在 QEMU 重跑 Hermit 启动矩阵。
 - **下一轮（Iteration 7）最小任务**：攻克 `S1-05` — 用纯 Blood 实现真实 `GET /api/articles/feed`（按当前用户关注列表聚合最新文章并支持分页）与 `GET /api/tags`（从真实持久化文章中汇总去重标签列表），跑通上游未修改 `feed.hurl`、`pagination.hurl` 与 `tags.hurl` 100%。
+
+## Iteration 7 — 完成 `S1-05`：纯 Blood 实现 RealWorld Feed 关注流与 Tags 汇总接口并通过 `feed.hurl` / `tags.hurl`（2026-12-28）
+
+- **目标**：在不改动可信原语底座的前提下，纯用 Blood 实现基于当前用户关注关系的文章订阅流 `GET /api/articles/feed`（含分页与 `articlesCount`）以及从持久化文章汇总去重标签的 `GET /api/tags`，跑通未修改的上游 `feed.hurl`、`pagination.hurl` 与 `tags.hurl`。
+- **核心改动**：
+  - 纯 Blood 业务实现：`evolution-loop/targets/01-realworld-cms/app/articles.blood`（新增 `follow_list_contains`、`json_str_list_contains_quoted`、`collect_unique_tags`、完整 `handle_articles_feed`（先查 `follows` 再在 Blood 内存过滤最新文章并分页，避免按文章逐条 N+1 宿主调用）与真实 `handle_get_tags`，并新增 2 个 Blood 单测覆盖精确去重防子串误判与关注列表匹配）、`evolution-loop/targets/01-realworld-cms/app/lib.blood`（将 `GET /api/tags` 接入 `handle_get_tags`）
+  - 契约回归：`evolution-loop/targets/01-realworld-cms/run-conformance.sh`（追加上游未修改 `feed.hurl` 与 `tags.hurl`）
+- **受影响的信任边界与不变量**：
+  - 本轮**零底座原语与清单修改**，信任边界与 ABI 契约零扩张；`GET /api/articles/feed` 继续受宿主 `auth: required` 与路由特异性优先级保护。
+- **验证命令与结果**：
+  - `./evolution-loop/scripts/loop-check.sh`：**ALL CHECKS PASSED**（`cargo fmt`、`clippy -D warnings`、全量 `cargo test --locked`、Hermit fmt、`orders`/`compute`/`commerce` 回归 + `conduit_cms` 10/10 Blood 单测 + `01-realworld-cms/run-conformance.sh`）
+  - 上游未修改 Hurl 契约套件（累计 **9/13 套件、116/116 请求** 100% 通过，SQLite 持久化）：
+    - 新增 `feed.hurl`：**PASS（12/12）**
+    - 新增 `tags.hurl`：**PASS（4/4）**
+    - 既有 `auth.hurl`（20）、`errors_auth.hurl`（23）、`profiles.hurl`（7）、`errors_profiles.hurl`（6）、`articles.hurl`（17）、`errors_articles.hurl`（20）、`pagination.hurl`（7）— 全部 **PASS**。
+- **未运行项与限制**：本轮未修改底座/内核源码，未在 QEMU 重跑 Hermit 镜像矩阵。
+- **下一轮（Iteration 8）最小任务**：攻克 `S1-06` — 实现 RealWorld Comments（`POST/GET /api/articles/{slug}/comments`、`DELETE /api/articles/{slug}/comments/{id}`，含整数自增评论 ID 与 `owner_scoped: true` 评论所有权隔离）与 Favorites（`POST/DELETE /api/articles/{slug}/favorite`、`?favorited=` 过滤、文章 `favorited` / `favoritesCount` 实时计算），跑通剩余 4 个未修改上游 Hurl 套件（`comments.hurl`、`errors_comments.hurl`、`favorites.hurl`、`errors_authorization.hurl`），实现 Target 1 全量 13/13 Hurl 套件 100% 绿灯！
