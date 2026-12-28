@@ -42,6 +42,7 @@ kernel:
 | capabilities.secrets | 可选对象，含 `operations`（受限操作名白名单）与 `isolation: tenant` | 禁用 |
 | capabilities.network | 可选对象，含 `max_calls`（0–1000）与 `operations` 目录项（`name`、`recipient`、`destination`、`operation`、`purpose`、`max_response_bytes`、`allow_sources`） | 禁用 |
 | capabilities.storage | 可选对象，含 `operations`（`read`/`write`/`delete`）、`isolation: tenant`、`max_bytes`（1–16 MiB）与可选 `max_object_bytes`（1–4096，默认 `min(max_bytes, 4096)`） | 禁用 |
+| capabilities.http | 可选对象（ABI v3），含 `routes`（1–128 条 `{method, path}` 白名单，支持静态段与 `{param}` 单段参数）、可选 `max_request_bytes` 与 `max_response_bytes`（1–65536，默认 16384） | 禁用 |
 | capabilities.compute | 预算对象 | 拒绝 |
 | compute.memory_pages | 整数 1 至 2048，每页 65536 字节 | 拒绝 |
 | compute.fuel | 整数 1 至 100000000 | 拒绝 |
@@ -53,13 +54,13 @@ kernel:
 | kernel.tcp_loopback | 布尔值，启用 TCP 和回环实现 | false |
 | kernel.virtio_fs | 布尔值，编译 Virtio-FS 驱动 | false |
 
-表内 `database`、`secrets`、`network`、`storage` 和 `compute` 是 `capabilities` 下的相对路径。各对象均拒绝未知字段。资源或操作列表为空时不授权，重复出现同一值不会增加权限或额度。`host_calls` 为零且拥有读取能力时，导入可通过，首次调用在扣费时失败。未编译对应 Cargo 特性（`orders`、`secrets`、`network`、`storage`）的目标会拒绝要求相应能力的策略。
+表内 `database`、`secrets`、`network`、`storage`、`http` 和 `compute` 是 `capabilities` 下的相对路径。各对象均拒绝未知字段。资源或操作列表为空时不授权，重复出现同一值不会增加权限或额度。`host_calls` 为零且拥有读取能力时，导入可通过，首次调用在扣费时失败。未编译对应 Cargo 特性（`orders`、`secrets`、`network`、`storage`、`http`）的目标会拒绝要求相应能力的策略。
 
 ## 分层约束
 
 - 服务、CLI、SDK 和 Builder 从文件读取时限制清单为 16384 字节。库函数直接接收字符串，调用者自行限制输入。
 - SDK generate 对应用名额外施加 `^[a-z][a-z0-9_]{0,63}$`。通用解析器不强制此规则。名称只用于标识，不能用作用户、租户或可信发布身份。
-- 原生执行不会因为 kernel 开关获得新接口。Hermit Builder 将内核字段以及 `orders`/`secrets`/`network`/`storage` 能力映射到固定 Cargo 特性；`isolate: true` 拒绝 Hermit 打包和进程内 `Grant::run`。
+- 原生执行不会因为 kernel 开关获得新接口。Hermit Builder 将内核字段以及 `orders`/`secrets`/`network`/`storage` 能力映射到固定 Cargo 特性；`isolate: true` 拒绝 Hermit 打包和进程内 `Grant::run`/`Grant::handle_http`；`capabilities.http` 当前在 Hermit Builder 中显式拒绝。
 - 服务启动时加载清单，变更文件后需重启服务才能采用新策略。镜像中嵌入清单，变更后需重新构建并部署。
 
 ## 拒绝示例与拓展规则

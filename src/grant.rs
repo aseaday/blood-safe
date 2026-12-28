@@ -169,6 +169,14 @@ impl<'a> Grant<'a> {
         Ok(())
     }
 
+    #[cfg(feature = "http")]
+    pub(crate) fn authorize_http_step(&self) -> Result<()> {
+        self.time_left()?;
+        ensure!(self.policy.uses_http(), "http capability denied");
+        self.reserve_host_call()?;
+        Ok(())
+    }
+
     pub fn read_order(&self, id: i32) -> Result<i64> {
         self.time_left()?;
         ensure!(self.policy.read_orders, "orders.read denied");

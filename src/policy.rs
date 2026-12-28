@@ -6,6 +6,10 @@ use std::time::Duration;
 
 /// Maximum single buffer length accepted across ABI v2 host calls (4 KiB).
 pub const MAX_IO_BYTES: usize = 4096;
+/// Maximum HTTP request/response payload accepted across ABI v3 gateway calls (64 KiB).
+pub const MAX_HTTP_IO_BYTES: usize = 65536;
+/// Maximum number of explicit HTTP routes permitted in one deployment manifest.
+pub const MAX_HTTP_ROUTES: usize = 128;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,6 +38,7 @@ struct Capabilities {
     secrets: Option<RawSecrets>,
     network: Option<RawNetwork>,
     storage: Option<RawStorage>,
+    http: Option<RawHttp>,
     pub(crate) compute: Budget,
 }
 
@@ -129,6 +134,132 @@ struct RawStorage {
     max_bytes: usize,
     #[serde(default)]
     max_object_bytes: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Ord, PartialOrd)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum HttpMethod {
+    Get,
+    Post,
+    Put,
+    Delete,
+    Patch,
+}
+
+impl HttpMethod {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Get => "GET",
+            Self::Post => "POST",
+            Self::Put => "PUT",
+            Self::Delete => "DELETE",
+            Self::Patch => "PATCH",
+        }
+    }
+
+    pub fn parse_str(value: &str) -> Option<Self> {
+        match value {
+            "GET" => Some(Self::Get),
+            "POST" => Some(Self::Post),
+            "PUT" => Some(Self::Put),
+            "DELETE" => Some(Self::Delete),
+            "PATCH" => Some(Self::Patch),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawHttpRoute {
+    method: HttpMethod,
+    path: String,
+}
+
+fn default_http_io_bytes() -> usize {
+    16384
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawHttp {
+    routes: Vec<RawHttpRoute>,
+    #[serde(default = "default_http_io_bytes")]
+    max_request_bytes: usize,
+    #[serde(default = "default_http_io_bytes")]
+    max_response_bytes: usize,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HttpRoutePolicy {
+    pub method: HttpMethod,
+    pub path: String,
+}
+
+impl HttpRoutePolicy {
+    pub fn matches(&self, method: HttpMethod, actual_path: &str) -> bool {
+        if self.method != method {
+            return false;
+        }
+        let pattern_segs: Vec<&str> = self.path.split('/').collect();
+        let actual_segs: Vec<&str> = actual_path.split('/').collect();
+        if pattern_segs.len() != actual_segs.len() {
+            return false;
+        }
+        for (pat, act) in pattern_segs.iter().zip(actual_segs.iter()) {
+            if pat.starts_with('{') && pat.ends_with('}') && pat.len() > 2 {
+                if act.is_empty() {
+                    return false;
+                }
+            } else if pat != act {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct HttpPolicy {
+    pub(crate) routes: Vec<HttpRoutePolicy>,
+    pub(crate) max_request_bytes: usize,
+    pub(crate) max_response_bytes: usize,
+}
+
+fn valid_http_route_path(path: &str) -> bool {
+    if path.is_empty()
+        || path.len() > 256
+        || !path.starts_with('/')
+        || path.contains("..")
+        || path
+            .bytes()
+            .any(|b| b < 0x21 || b == 0x7f || matches!(b, b'?' | b'#'))
+    {
+        return false;
+    }
+    if path == "/" {
+        return true;
+    }
+    if path.ends_with('/') {
+        return false;
+    }
+    for seg in path[1..].split('/') {
+        if seg.is_empty() {
+            return false;
+        }
+        if seg.starts_with('{') || seg.ends_with('}') {
+            if !(seg.starts_with('{') && seg.ends_with('}') && seg.len() > 2) {
+                return false;
+            }
+            let param = &seg[1..seg.len() - 1];
+            if !valid_identifier(param) {
+                return false;
+            }
+        } else if seg.bytes().any(|b| matches!(b, b'{' | b'}')) {
+            return false;
+        }
+    }
+    true
 }
 
 #[derive(Clone, Debug)]
@@ -231,6 +362,7 @@ pub struct Manifest {
     pub(crate) secrets: SecretsPolicy,
     pub(crate) network: NetworkPolicy,
     pub(crate) storage: StoragePolicy,
+    pub(crate) http: HttpPolicy,
     kernel: Kernel,
     pub(crate) compute: Budget,
 }
@@ -274,6 +406,24 @@ impl Manifest {
     }
     pub fn storage_max_object_bytes(&self) -> usize {
         self.storage.max_object_bytes
+    }
+    pub fn uses_http(&self) -> bool {
+        !self.http.routes.is_empty()
+    }
+    pub fn http_routes(&self) -> &[HttpRoutePolicy] {
+        &self.http.routes
+    }
+    pub fn http_allows(&self, method: HttpMethod, path: &str) -> bool {
+        self.http
+            .routes
+            .iter()
+            .any(|route| route.matches(method, path))
+    }
+    pub fn http_max_request_bytes(&self) -> usize {
+        self.http.max_request_bytes
+    }
+    pub fn http_max_response_bytes(&self) -> usize {
+        self.http.max_response_bytes
     }
     pub fn allocation_stats(&self) -> bool {
         self.kernel.allocation_stats
@@ -413,6 +563,43 @@ impl Manifest {
             "storage component unavailable"
         );
 
+        let mut http = HttpPolicy::default();
+        if let Some(raw) = policy.capabilities.http {
+            ensure!(
+                !raw.routes.is_empty() && raw.routes.len() <= MAX_HTTP_ROUTES,
+                "invalid http routes"
+            );
+            ensure!(
+                (1..=MAX_HTTP_IO_BYTES).contains(&raw.max_request_bytes),
+                "invalid http max_request_bytes"
+            );
+            ensure!(
+                (1..=MAX_HTTP_IO_BYTES).contains(&raw.max_response_bytes),
+                "invalid http max_response_bytes"
+            );
+            let mut seen = BTreeSet::new();
+            for route in raw.routes {
+                ensure!(
+                    valid_http_route_path(&route.path),
+                    "invalid http route path"
+                );
+                ensure!(
+                    seen.insert((route.method, route.path.clone())),
+                    "duplicate http route"
+                );
+                http.routes.push(HttpRoutePolicy {
+                    method: route.method,
+                    path: route.path,
+                });
+            }
+            http.max_request_bytes = raw.max_request_bytes;
+            http.max_response_bytes = raw.max_response_bytes;
+        }
+        ensure!(
+            http.routes.is_empty() || cfg!(feature = "http"),
+            "http component unavailable"
+        );
+
         Ok(Self {
             application: policy.application,
             kernel: policy.kernel,
@@ -420,6 +607,7 @@ impl Manifest {
             secrets,
             network,
             storage,
+            http,
             compute: policy.capabilities.compute,
         })
     }

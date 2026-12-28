@@ -2,7 +2,7 @@
   "version": 1,
   "branch": "iter/oss-driven-primitives",
   "status": "running",
-  "iteration": 0,
+  "iteration": 1,
   "consecutive_failures": 0,
   "active_target": "01-realworld-cms",
   "trigger_tag": "blood-safe-oss-primitive-loop",
@@ -20,7 +20,7 @@
         {
           "id": "S1-01",
           "title": "ABI v3 structured request/response entrypoint + HTTP host gateway",
-          "status": "pending",
+          "status": "passed",
           "gaps": ["GAP-001"],
           "acceptance": "Guest handles structured (method, path, query, auth_ctx, body) -> (status, body) via bounded linear memory; negative tests for oversized payloads, missing exports, unauthorized imports, and tenant/principal spoofing pass; Blood sample compiles and responds to GET /api/tags skeleton."
         },

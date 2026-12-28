@@ -1,0 +1,7 @@
+Package {
+    name: "conduit_cms"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: ["handle", "aegis_http_method", "aegis_http_path", "aegis_http_query", "aegis_http_body", "aegis_http_respond"]
+    }
+}

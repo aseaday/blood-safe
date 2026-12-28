@@ -12,6 +12,10 @@ fn plan(policy: &Manifest, wasm: &[u8]) -> Result<Vec<&'static str>> {
         !policy.requires_worker(),
         "native process isolation is unavailable on Hermit"
     );
+    ensure!(
+        !policy.uses_http(),
+        "http gateway is not yet supported on Hermit"
+    );
     aegis::abi::validate(policy, wasm)?;
     let mut features = vec![];
     if policy.reads_orders() {
@@ -213,6 +217,25 @@ mod tests {
         assert_eq!(
             select(commerce, commerce_wat).unwrap(),
             vec!["orders", "secrets", "network", "storage"]
+        );
+        let http_yaml = r#"
+application: cms
+capabilities:
+  http:
+    routes:
+      - method: GET
+        path: "/api/tags"
+  compute:
+    memory_pages: 64
+    fuel: 100000
+    host_calls: 10
+"#;
+        let http_wat = r#"(module (memory (export "memory") 1) (func (export "handle") (result i32) i32.const 0))"#;
+        assert!(
+            select(http_yaml, http_wat)
+                .unwrap_err()
+                .to_string()
+                .contains("http gateway is not yet supported on Hermit")
         );
     }
 

@@ -10,7 +10,9 @@ use wasmi::{Engine, ExternType, Module, ValType};
 
 pub const VERSION: u32 = 1;
 pub const VERSION_V2: u32 = 2;
+pub const VERSION_V3: u32 = 3;
 pub const ENTRY: &str = "query";
+pub const HTTP_ENTRY: &str = "handle";
 pub const MEMORY: &str = "memory";
 pub const HOST: &str = "env";
 
@@ -26,6 +28,16 @@ pub const STORAGE_GET: &str = "aegis_storage_get";
 pub const STORAGE_PUT: &str = "aegis_storage_put";
 #[cfg(feature = "storage")]
 pub const STORAGE_DELETE: &str = "aegis_storage_delete";
+#[cfg(feature = "http")]
+pub const HTTP_METHOD: &str = "aegis_http_method";
+#[cfg(feature = "http")]
+pub const HTTP_PATH: &str = "aegis_http_path";
+#[cfg(feature = "http")]
+pub const HTTP_QUERY: &str = "aegis_http_query";
+#[cfg(feature = "http")]
+pub const HTTP_BODY: &str = "aegis_http_body";
+#[cfg(feature = "http")]
+pub const HTTP_RESPOND: &str = "aegis_http_respond";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ImportSpec {
@@ -35,13 +47,33 @@ pub struct ImportSpec {
     pub needs_memory: bool,
 }
 
-/// Active ABI version for a deployment manifest: 1 for scalar-only policies, 2 when any bounded
-/// linear-memory primitive (secrets, network, storage) is authorized.
+/// Active ABI version for a deployment manifest:
+/// - 3 when structured HTTP gateway capability (`capabilities.http`) is authorized;
+/// - 2 when any bounded linear-memory primitive (secrets, network, storage) is authorized;
+/// - 1 for scalar-only policies.
 pub fn version(policy: &Manifest) -> u32 {
-    if policy.uses_secrets() || policy.uses_network() || policy.uses_storage() {
+    if policy.uses_http() {
+        VERSION_V3
+    } else if policy.uses_secrets() || policy.uses_network() || policy.uses_storage() {
         VERSION_V2
     } else {
         VERSION
+    }
+}
+
+pub fn entry_name(policy: &Manifest) -> &'static str {
+    if policy.uses_http() {
+        HTTP_ENTRY
+    } else {
+        ENTRY
+    }
+}
+
+pub fn entry_signature(policy: &Manifest) -> &'static str {
+    if policy.uses_http() {
+        "()->i32"
+    } else {
+        "(i32)->i64"
     }
 }
 
@@ -103,11 +135,29 @@ pub fn import_specs(policy: &Manifest) -> Vec<ImportSpec> {
             });
         }
     }
+    #[cfg(feature = "http")]
+    if policy.uses_http() {
+        for name in [HTTP_METHOD, HTTP_PATH, HTTP_QUERY, HTTP_BODY] {
+            specs.push(ImportSpec {
+                name,
+                signature: "(i32,i32)->i32",
+                permission: "http.request",
+                needs_memory: true,
+            });
+        }
+        specs.push(ImportSpec {
+            name: HTTP_RESPOND,
+            signature: "(i32,i32,i32)->i32",
+            permission: "http.respond",
+            needs_memory: true,
+        });
+    }
     #[cfg(not(any(
         feature = "orders",
         feature = "secrets",
         feature = "network",
-        feature = "storage"
+        feature = "storage",
+        feature = "http"
     )))]
     let _ = policy;
     specs
@@ -121,6 +171,11 @@ pub fn imports(policy: &Manifest) -> Vec<&'static str> {
 fn scalar(ty: &ExternType) -> bool {
     ty.func()
         .is_some_and(|f| f.params() == [ValType::I32] && f.results() == [ValType::I64])
+}
+
+fn http_entry_sig(ty: &ExternType) -> bool {
+    ty.func()
+        .is_some_and(|f| f.params().is_empty() && f.results() == [ValType::I32])
 }
 
 fn matches_import_signature(name: &str, ty: &ExternType) -> bool {
@@ -166,6 +221,15 @@ fn matches_import_signature(name: &str, ty: &ExternType) -> bool {
         STORAGE_DELETE => {
             func.params() == [ValType::I32, ValType::I32] && func.results() == [ValType::I32]
         }
+        #[cfg(feature = "http")]
+        HTTP_METHOD | HTTP_PATH | HTTP_QUERY | HTTP_BODY => {
+            func.params() == [ValType::I32, ValType::I32] && func.results() == [ValType::I32]
+        }
+        #[cfg(feature = "http")]
+        HTTP_RESPOND => {
+            func.params() == [ValType::I32, ValType::I32, ValType::I32]
+                && func.results() == [ValType::I32]
+        }
         _ => false,
     }
 }
@@ -182,9 +246,15 @@ pub enum Rejection {
 impl std::fmt::Display for Rejection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Entry => write!(f, "expected {ENTRY}(i32) -> i64"),
+            Self::Entry => write!(
+                f,
+                "expected {ENTRY}(i32) -> i64 or {HTTP_ENTRY}() -> i32 for ABI v3"
+            ),
             Self::Constructor => write!(f, "expected __wasm_call_ctors() -> ()"),
-            Self::Memory => write!(f, "expected exported linear memory `{MEMORY}` for ABI v2"),
+            Self::Memory => write!(
+                f,
+                "expected exported linear memory `{MEMORY}` for ABI v2/v3"
+            ),
             Self::Import { module, name } => write!(f, "unauthorized import {module}.{name}"),
             Self::Signature { module, name } => write!(f, "invalid signature for {module}.{name}"),
         }
@@ -195,10 +265,19 @@ impl std::error::Error for Rejection {}
 /// Check exports before instantiation so malformed guests cannot use a start function
 /// to consume a grant before an incompatible entry point is detected.
 pub(crate) fn check(policy: &Manifest, module: &Module) -> Result<()> {
-    ensure!(
-        module.get_export(ENTRY).is_some_and(|ty| scalar(&ty)),
-        Rejection::Entry
-    );
+    if policy.uses_http() {
+        ensure!(
+            module
+                .get_export(HTTP_ENTRY)
+                .is_some_and(|ty| http_entry_sig(&ty)),
+            Rejection::Entry
+        );
+    } else {
+        ensure!(
+            module.get_export(ENTRY).is_some_and(|ty| scalar(&ty)),
+            Rejection::Entry
+        );
+    }
     if let Some(ctors) = module.get_export("__wasm_call_ctors") {
         ensure!(
             ctors
@@ -208,7 +287,7 @@ pub(crate) fn check(policy: &Manifest, module: &Module) -> Result<()> {
         );
     }
     let specs = import_specs(policy);
-    let mut requires_memory = false;
+    let mut requires_memory = policy.uses_http();
     for import in module.imports() {
         let (module_name, name) = (import.module(), import.name());
         let Some(spec) = specs.iter().find(|s| module_name == HOST && s.name == name) else {

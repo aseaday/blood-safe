@@ -17,7 +17,10 @@ fn describe(policy: &Manifest) -> Value {
     json!({
         "abi": abi::version(policy),
         "application": policy.application(),
-        "entry": {"name": abi::ENTRY, "signature": "(i32)->i64"},
+        "entry": {
+            "name": abi::entry_name(policy),
+            "signature": abi::entry_signature(policy)
+        },
         "imports": abi::import_specs(policy).iter().map(|spec| json!({
             "module": abi::HOST,
             "name": spec.name,
@@ -38,10 +41,11 @@ fn generate(policy: &Manifest, out: &Path, allow_existing: bool) -> Result<()> {
         "expected a lowercase Blood package identifier"
     );
     let mut sdk = format!("namespace {name}\n");
-    let mut symbols = vec![abi::ENTRY];
+    let mut symbols = vec![abi::entry_name(policy)];
     let mut imports = String::new();
     let specs = abi::import_specs(policy);
     let mut storage_fns = Vec::new();
+    let mut http_fns = Vec::new();
     for spec in &specs {
         match spec.name {
             #[cfg(feature = "orders")]
@@ -74,6 +78,31 @@ fn generate(policy: &Manifest, out: &Path, allow_existing: bool) -> Result<()> {
                 "    fn delete(key: [u8]) -> i32 = \"{}\";",
                 spec.name
             )),
+            #[cfg(feature = "http")]
+            abi::HTTP_METHOD => http_fns.push(format!(
+                "    fn method(mut out: [u8]) -> i32 = \"{}\";",
+                spec.name
+            )),
+            #[cfg(feature = "http")]
+            abi::HTTP_PATH => http_fns.push(format!(
+                "    fn path(mut out: [u8]) -> i32 = \"{}\";",
+                spec.name
+            )),
+            #[cfg(feature = "http")]
+            abi::HTTP_QUERY => http_fns.push(format!(
+                "    fn query(mut out: [u8]) -> i32 = \"{}\";",
+                spec.name
+            )),
+            #[cfg(feature = "http")]
+            abi::HTTP_BODY => http_fns.push(format!(
+                "    fn body(mut out: [u8]) -> i32 = \"{}\";",
+                spec.name
+            )),
+            #[cfg(feature = "http")]
+            abi::HTTP_RESPOND => http_fns.push(format!(
+                "    fn respond(status: i32, body: [u8]) -> i32 = \"{}\";",
+                spec.name
+            )),
             _ => anyhow::bail!("unsupported SDK import {}", spec.name),
         }
         imports.push_str(spec.name);
@@ -83,6 +112,14 @@ fn generate(policy: &Manifest, out: &Path, allow_existing: bool) -> Result<()> {
     if !storage_fns.is_empty() {
         sdk.push_str("\nextern service Storage {\n");
         for line in storage_fns {
+            sdk.push_str(&line);
+            sdk.push('\n');
+        }
+        sdk.push_str("}\n");
+    }
+    if !http_fns.is_empty() {
+        sdk.push_str("\nextern service Http {\n");
+        for line in http_fns {
             sdk.push_str(&line);
             sdk.push('\n');
         }

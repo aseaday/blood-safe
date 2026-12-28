@@ -10,6 +10,8 @@ pub mod delegation;
 pub mod flow;
 mod grant;
 pub mod hash;
+#[cfg(feature = "http")]
+pub mod http;
 pub mod identity;
 #[cfg(feature = "storage")]
 pub mod migration;
@@ -31,7 +33,12 @@ pub mod secret;
 pub mod storage;
 
 pub use grant::{Grant, Order, OrderStore};
-pub use policy::{FlowSourceSpec, MAX_IO_BYTES, Manifest, NetworkOperationPolicy, RecipientSpec};
+#[cfg(feature = "http")]
+pub use http::{HttpRequest, HttpResponse, HttpRunStats};
+pub use policy::{
+    FlowSourceSpec, HttpMethod, HttpRoutePolicy, MAX_HTTP_IO_BYTES, MAX_IO_BYTES, Manifest,
+    NetworkOperationPolicy, RecipientSpec,
+};
 pub use runtime::RunMetrics;
 
 use anyhow::{Result, ensure};
@@ -82,6 +89,70 @@ impl HostOps for GrantHost<'_> {
     }
 }
 
+#[cfg(feature = "http")]
+struct HttpGrantHost<'a> {
+    grant: &'a Grant<'a>,
+    exchange: http::HttpExchange,
+}
+
+#[cfg(feature = "http")]
+impl HostOps for HttpGrantHost<'_> {
+    #[cfg(feature = "orders")]
+    fn read_order(&mut self, id: i32) -> Result<i64> {
+        self.grant.read_order(id)
+    }
+
+    #[cfg(feature = "secrets")]
+    fn secret_mac(&mut self, op: &str, msg: &[u8]) -> Result<[u8; secret::MAC_BYTES]> {
+        self.grant.secret_mac(op, msg)
+    }
+
+    #[cfg(feature = "network")]
+    fn network_call(&mut self, op: &str, req: &[u8]) -> Result<Vec<u8>> {
+        self.grant.network_call(op, req)
+    }
+
+    #[cfg(feature = "storage")]
+    fn storage_get(&mut self, key: &str) -> Result<Option<Vec<u8>>> {
+        self.grant.storage_get(key)
+    }
+
+    #[cfg(feature = "storage")]
+    fn storage_put(&mut self, key: &str, val: &[u8]) -> Result<u64> {
+        self.grant.storage_put(key, val)
+    }
+
+    #[cfg(feature = "storage")]
+    fn storage_delete(&mut self, key: &str) -> Result<bool> {
+        self.grant.storage_delete(key)
+    }
+
+    fn http_method(&mut self) -> Result<Vec<u8>> {
+        self.grant.authorize_http_step()?;
+        Ok(self.exchange.method_bytes().to_vec())
+    }
+
+    fn http_path(&mut self) -> Result<Vec<u8>> {
+        self.grant.authorize_http_step()?;
+        Ok(self.exchange.path_bytes().to_vec())
+    }
+
+    fn http_query(&mut self) -> Result<Vec<u8>> {
+        self.grant.authorize_http_step()?;
+        Ok(self.exchange.query_bytes().to_vec())
+    }
+
+    fn http_body(&mut self) -> Result<Vec<u8>> {
+        self.grant.authorize_http_step()?;
+        Ok(self.exchange.body_bytes().to_vec())
+    }
+
+    fn http_respond(&mut self, status: i32, body: Vec<u8>) -> Result<()> {
+        self.grant.authorize_http_step()?;
+        self.exchange.stage_response(status, body)
+    }
+}
+
 impl Grant<'_> {
     pub fn run(&self, wasm: &[u8], id: i32) -> Result<i64> {
         Ok(self.run_with_stats(wasm, id)?.value)
@@ -102,6 +173,43 @@ impl Grant<'_> {
             value: metrics.value,
             fuel_consumed: metrics.fuel_consumed,
             memory_bytes: metrics.memory_bytes,
+            host_calls_used: self.host_calls_used().saturating_sub(before_calls),
+        })
+    }
+
+    /// Execute an ABI v3 structured HTTP request against `wasm` under this grant.
+    /// Rejects unauthorized routes or oversized bodies before instantiating the guest,
+    /// and discards any staged response if execution fails, returns non-zero, or is revoked.
+    #[cfg(feature = "http")]
+    pub fn handle_http(&self, wasm: &[u8], req: HttpRequest) -> Result<HttpRunStats> {
+        ensure!(
+            !self.policy.compute.isolate,
+            "isolation requires a worker process"
+        );
+        ensure!(self.policy.uses_http(), "http capability denied");
+        ensure!(
+            self.policy.http_allows(req.method, &req.path),
+            "http route denied"
+        );
+        ensure!(
+            req.body.len() <= self.policy.http_max_request_bytes(),
+            "http request body exceeds policy limit"
+        );
+        self.time_left()?;
+        let before_calls = self.host_calls_used();
+        let host = HttpGrantHost {
+            grant: self,
+            exchange: http::HttpExchange::new(req, self.policy.http_max_response_bytes()),
+        };
+        let (code, fuel_consumed, memory_bytes, host) =
+            runtime::execute_http_with_metrics(self.policy, wasm, host)?;
+        ensure!(code == 0, "guest http handler aborted with status {code}");
+        self.time_left()?;
+        let response = host.exchange.take_response()?;
+        Ok(HttpRunStats {
+            response,
+            fuel_consumed,
+            memory_bytes,
             host_calls_used: self.host_calls_used().saturating_sub(before_calls),
         })
     }

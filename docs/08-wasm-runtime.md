@@ -1,18 +1,21 @@
-# 08 Wasm ABI v1/v2、进程协议与审计
+# 08 Wasm ABI v1/v2/v3、进程协议与审计
 
 ## Wasm 契约
 
 | 方向 | 符号 | 类型 | 语义 |
 |---|---|---|---|
-| 必需导出 | `query` | `(i32) → i64` | 宿主传入一次请求的参数，解释结果由应用决定 |
-| 可选导出 | `__wasm_call_ctors` | `() → ()` | 存在时由宿主在 start 后、query 前调用 |
-| 条件导出（ABI v2） | `memory` | Linear Memory | 导入任一缓冲区原语时必须导出，供宿主做有界读写（≤ 4096 B） |
+| 必需导出（ABI v1/v2） | `query` | `(i32) → i64` | 宿主传入一次请求的参数，解释结果由应用决定 |
+| 必需导出（ABI v3） | `handle` | `() → i32` | 声明 `capabilities.http` 时的请求入口；返回 `0` 且通过授权复查后才交付响应 |
+| 可选导出 | `__wasm_call_ctors` | `() → ()` | 存在时由宿主在 start 后、入口前调用 |
+| 条件导出（ABI v2/v3） | `memory` | Linear Memory | 导入任一缓冲区原语或启用 ABI v3 时必须导出，供宿主做有界读写 |
 | 条件导入（ABI v1） | `env.aegis_order_cents` | `(i32) → i64` | 输入订单号，输出同租户金额的分值或 -1 |
 | 条件导入（ABI v2） | `env.aegis_secret_mac` | `(i32,i32,i32,i32,i32,i32) → i32` | 受限操作名 + 消息字节 → 写入 32 字节 HMAC-SHA256 标签（原始密钥不暴露） |
 | 条件导入（ABI v2） | `env.aegis_net_call` | `(i32,i32,i32,i32,i32,i32) → i32` | 目录操作名 + 请求字节 → 经 M1 信息流与预算校验后调用受控传输并写回响应 |
 | 条件导入（ABI v2） | `env.aegis_storage_get` | `(i32,i32,i32,i32) → i32` | 租户逻辑键 → 继承对象来源标签并写回字节数，不存在返回 -1 |
 | 条件导入（ABI v2） | `env.aegis_storage_put` | `(i32,i32,i32,i32) → i32` | 租户逻辑键 + 载荷 → 原子配额预留并持久化当前来源标签，返回版本号 |
 | 条件导入（ABI v2） | `env.aegis_storage_delete` | `(i32,i32) → i32` | 租户逻辑键 → 删除对象并释放配额，返回 1 或 0 |
+| 条件导入（ABI v3） | `env.aegis_http_method` / `path` / `query` / `body` | `(i32,i32) → i32` | 拉取经路由白名单与体积校验的只读请求字段（上限 `max_request_bytes` ≤ 64 KiB） |
+| 条件导入（ABI v3） | `env.aegis_http_respond` | `(i32,i32,i32) → i32` | 一次性暂存状态码（200–599）与响应体（上限 `max_response_bytes` ≤ 64 KiB）；重复提交或越界即 trap |
 
 [ABI 校验器](../src/abi.rs)不禁止全部额外导出，但不向它们授予新权限。只允许指定名称与签名的导入。没有 WASI、直接文件、网络、环境变量、任意 SQL 或原始密钥接口。客体可以自行调用其内部函数，不能依据构造函数恰好执行一次来维护安全状态。
 

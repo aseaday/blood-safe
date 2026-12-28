@@ -1,0 +1,13 @@
+application: conduit_cms
+capabilities:
+  http:
+    routes:
+      - method: GET
+        path: "/api/tags"
+    max_request_bytes: 4096
+    max_response_bytes: 4096
+  compute:
+    memory_pages: 128
+    fuel: 300000
+    host_calls: 16
+    timeout_ms: 2000

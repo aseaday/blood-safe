@@ -5,11 +5,12 @@ edition = "2024"
 default-run = "aegis"
 
 [features]
-default = ["orders", "secrets", "network", "storage"]
+default = ["orders", "secrets", "network", "storage", "http"]
 orders = []
 secrets = []
 network = []
 storage = []
+http = []
 
 [dependencies]
 anyhow = "1"

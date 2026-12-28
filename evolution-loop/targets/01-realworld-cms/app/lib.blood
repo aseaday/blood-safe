@@ -1,0 +1,41 @@
+namespace conduit_cms
+
+pub fn eq_prefix(buf: [u8], len: i32, expected: [u8]) -> bool {
+    if len < 0 || len != expected.len().to_i32() || expected.len() > buf.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < expected.len() {
+        if buf[i] != expected[i] {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+@export("handle")
+pub fn handle() -> i32 needs { Http } {
+    let method_buf: [u8; 16] = [0; 16]
+    let mlen = Http.method(mut method_buf)
+    let path_buf: [u8; 256] = [0; 256]
+    let plen = Http.path(mut path_buf)
+
+    if eq_prefix(method_buf, mlen, b"GET") && eq_prefix(path_buf, plen, b"/api/tags") {
+        let _ = Http.respond(200, b"{\"tags\":[]}")
+        return 0
+    }
+
+    let _ = Http.respond(404, b"{\"errors\":{\"body\":[\"not found\"]}}")
+    0
+}
+
+test "eq_prefix matches exact HTTP method and path" {
+    let buf: [u8; 16] = [0; 16]
+    let get_bytes = b"GET"
+    assert !eq_prefix(buf, 0, get_bytes)
+    assert eq_prefix(get_bytes, 3, b"GET")
+    assert !eq_prefix(get_bytes, 3, b"POST")
+    assert eq_prefix(b"/api/tags", 9, b"/api/tags")
+    assert !eq_prefix(b"/api/tags", 8, b"/api/tags")
+}
