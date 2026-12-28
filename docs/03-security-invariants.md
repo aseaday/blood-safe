@@ -18,13 +18,13 @@
 
 I02 允许已授权租户看到自己的订单。若同一程序还能向第三方发消息，I02 本身不能阻止其泄漏。I03 限定单个授权，重复调用便利函数 run 会重新签发。I06 表示成功交付依赖审计成功，逆命题不成立，客户端可能已断开。测试通过也不证明所有调度、所有程序都满足这些谓词。
 
-## 待证明和待实现
+## 扩展性质与当前证据（F01–F04）
 
-| 编号 | 目标 | 进入可验证阶段的条件 |
-|---|---|---|
-| F01 | 原始密钥材料不得进入客体内存、业务响应或错误日志 | 定义受限操作、密钥后端、输出类型与审计模型 |
-| F02 | 任意受控外发都具备目的地授权和独立的信息流许可 | 覆盖全部出口以及持久状态回读，建立流量记录测试替身 |
-| F03 | 租户存储跨版本保持所有权和额度 | 事务化预留、恢复、迁移和并发测试 |
-| F04 | 派生权限至多与父权限相同，预算不因复制增加 | 定义委托关系、共享预算和撤销传播后再引入委托 |
+| 编号 | 目标 | 当前实现与测试证据 | 剩余边界 |
+|---|---|---|---|
+| F01 | 原始密钥材料不得进入客体内存、业务响应或错误日志 | [`src/secret.rs`](../src/secret.rs)、[`tests/primitives.rs`](../tests/primitives.rs)、Hermit `commerce` 镜像 | 仅覆盖合成密钥与 HMAC-SHA256，外部 KMS 待后续接入 |
+| F02 | 任意受控外发都具备目的地授权和独立的信息流许可 | [`src/flow.rs`](../src/flow.rs)、[`src/network.rs`](../src/network.rs)、[`tests/flow.rs`](../tests/flow.rs)、[`tests/primitives.rs`](../tests/primitives.rs) | 仅覆盖内存传输替身，未覆盖侧信道与真实外联 |
+| F03 | 租户存储跨版本保持所有权、标签和额度 | [`src/storage.rs`](../src/storage.rs)、[`src/migration.rs`](../src/migration.rs)、[`tests/primitives.rs`](../tests/primitives.rs)、[`tests/delegation_and_migration.rs`](../tests/delegation_and_migration.rs) | 当前为内存存储后端，持久化落盘后端待扩展 |
+| F04 | 派生权限至多与父权限相同，预算不因复制增加，撤销向子树传播 | [`src/delegation.rs`](../src/delegation.rs)、[`tests/delegation_and_migration.rs`](../tests/delegation_and_migration.rs) | 仅可信 Rust API，不向 Wasm 暴露委托句柄 |
 
-每个新性质应附正例、拒绝例、反例的可信观察点，以及哪些失败可被当前模型识别。证明工作见[验证计划](12-formal-verification.md)。
+每个新性质均附正例、拒绝例与可信观察点。有界穷举与差分验证见[验证计划](12-formal-verification.md)。

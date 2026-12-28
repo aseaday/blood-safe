@@ -12,18 +12,18 @@
 4. 接入请求时保证同一授权更换模块后不会清空来源。处理并发前先建立保守、可说明的串行判定边界。不得把可写标签交给 Wasm。
 5. 验收时展示实际记录的允许和拒绝事件、原有订单与计算用例回归结果、对 ABI 和性能的影响。若只有纯模型，文档必须继续标注运行时未强制执行。
 
-## 之后的交付顺序
+## 交付进度
 
-| 里程碑 | 最小交付 | 通过条件 |
-|---|---|---|
-| M1 组合授权 | 上述纯判定器与模拟出口 | 未许可的调用不触达后端，覆盖失败和跨版本路径 |
-| M2 Secret | 合成密钥、受限用途的模拟提供者、撤销和最小审计 | 客体、错误、日志和镜像均不出现模拟密钥材料 |
-| M3 Network | 受控操作目录、内存传输、预算与信息流检查 | 目标与用途都检查，无隐式重试或未授权重定向。真实外联另行评估 |
-| M4 Storage | 租户逻辑对象、标签、原子额度和迁移 | 并发、重试、覆盖、崩溃恢复与跨租户负例通过 |
-| M5 平台一致性 | 原生和 Hermit 使用共同受控请求场景 | 明确身份与审计的可信来源，对齐实际后端事件 |
-| M6 演化研究 | 四组等价基准和长期替换试验 | 发布原始数据、可信改动量、策略复杂度和局限 |
-
-形式化验证与上述工作并行推进，首选[扣费和撤销模型](12-formal-verification.md)。内核新分支、seL4、完整容器兼容层和自研编译器当前都没有列为前置任务。
+| 里程碑 | 当前状态 | 源码与验证证据 | 剩余工作 |
+|---|---|---|---|
+| M1 组合授权 | 已实现并验证 | [`src/flow.rs`](../src/flow.rs)、[`tests/flow.rs`](../tests/flow.rs)、[ADR 0005](adr/0005-flow-control.md) | 侧信道界定 |
+| M2 Secret | 已实现并验证 | [`src/secret.rs`](../src/secret.rs)、[`tests/primitives.rs`](../tests/primitives.rs) | 真实 KMS 托管评估 |
+| M3 Network | 已实现并验证（内存替身） | [`src/network.rs`](../src/network.rs)、[`tests/primitives.rs`](../tests/primitives.rs) | 真实外联与重定向策略另行评估 |
+| M4 Storage 与迁移 | 已实现并验证（内存后端） | [`src/storage.rs`](../src/storage.rs)、[`src/migration.rs`](../src/migration.rs)、[`tests/delegation_and_migration.rs`](../tests/delegation_and_migration.rs) | 持久化存储后端 |
+| M5 平台一致性 | 已实现并验证 | [`src/parity.rs`](../src/parity.rs)、[`platform/hermit/src/main.rs`](../platform/hermit/src/main.rs)、`hermit-boot.py commerce` | 真实身份与持久审计在 Hermit 上落地 |
+| 委托（F04） | 已实现并验证 | [`src/delegation.rs`](../src/delegation.rs)、[`tests/delegation_and_migration.rs`](../tests/delegation_and_migration.rs)、[ADR 0007](adr/0007-delegation.md) | 按需评估策略配置化 |
+| 形式化验证 | 参考模型与差分测试已实现 | [`src/model.rs`](../src/model.rs)、[`tests/formal_model.rs`](../tests/formal_model.rs) | 引入独立 Verus 机器证明目标 |
+| M6 演化研究 | 四组基准框架已就绪 | [`tests/evolution_suite.rs`](../tests/evolution_suite.rs)、[`benchmarks/evolution_bench.py`](../benchmarks/evolution_bench.py) | 运行多轮真实 LLM 演化实验收集长期数据 |
 
 ## 需要显式决策的事项
 

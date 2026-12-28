@@ -4,8 +4,12 @@ mod isolation;
 pub mod worker;
 
 pub mod abi;
+pub mod delegation;
 pub mod flow;
 mod grant;
+#[cfg(feature = "storage")]
+pub mod migration;
+pub mod model;
 #[cfg(feature = "network")]
 pub mod network;
 #[cfg(all(
