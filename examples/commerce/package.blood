@@ -1,0 +1,7 @@
+Package {
+    name: "commerce"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: ["query", "aegis_order_cents", "aegis_secret_mac", "aegis_net_call", "aegis_storage_get", "aegis_storage_put", "aegis_storage_delete"]
+    }
+}

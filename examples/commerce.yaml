@@ -30,7 +30,7 @@ capabilities:
     max_bytes: 64
     max_object_bytes: 32
   compute:
-    memory_pages: 4
+    memory_pages: 128
     fuel: 200000
     host_calls: 10
     timeout_ms: 2000

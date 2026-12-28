@@ -51,27 +51,27 @@ fn generate(policy: &Manifest, out: &Path, allow_existing: bool) -> Result<()> {
             )),
             #[cfg(feature = "secrets")]
             abi::SECRET_MAC => sdk.push_str(&format!(
-                "\nextern service Secret {{\n    fn mac(op_ptr: i32, op_len: i32, msg_ptr: i32, msg_len: i32, out_ptr: i32, out_cap: i32) -> i32 = \"{}\";\n}}\n",
+                "\nextern service Secret {{\n    fn mac(op: [u8], msg: [u8], mut out: [u8]) -> i32 = \"{}\";\n}}\n",
                 spec.name
             )),
             #[cfg(feature = "network")]
             abi::NET_CALL => sdk.push_str(&format!(
-                "\nextern service Network {{\n    fn call(op_ptr: i32, op_len: i32, req_ptr: i32, req_len: i32, out_ptr: i32, out_cap: i32) -> i32 = \"{}\";\n}}\n",
+                "\nextern service Network {{\n    fn call(op: [u8], req: [u8], mut out: [u8]) -> i32 = \"{}\";\n}}\n",
                 spec.name
             )),
             #[cfg(feature = "storage")]
             abi::STORAGE_GET => storage_fns.push(format!(
-                "    fn get(key_ptr: i32, key_len: i32, out_ptr: i32, out_cap: i32) -> i32 = \"{}\";",
+                "    fn get(key: [u8], mut out: [u8]) -> i32 = \"{}\";",
                 spec.name
             )),
             #[cfg(feature = "storage")]
             abi::STORAGE_PUT => storage_fns.push(format!(
-                "    fn put(key_ptr: i32, key_len: i32, val_ptr: i32, val_len: i32) -> i32 = \"{}\";",
+                "    fn put(key: [u8], val: [u8]) -> i32 = \"{}\";",
                 spec.name
             )),
             #[cfg(feature = "storage")]
             abi::STORAGE_DELETE => storage_fns.push(format!(
-                "    fn delete(key_ptr: i32, key_len: i32) -> i32 = \"{}\";",
+                "    fn delete(key: [u8]) -> i32 = \"{}\";",
                 spec.name
             )),
             _ => anyhow::bail!("unsupported SDK import {}", spec.name),

@@ -1,0 +1,25 @@
+namespace commerce
+
+pub fn valid_mode(mode: i32) -> bool {
+    mode >= 1 && mode <= 5
+}
+
+pub fn decode_u32_le(buf: [u8]) -> i64 {
+    let b0: i64 = buf[0].to_i64()
+    let b1: i64 = buf[1].to_i64()
+    let b2: i64 = buf[2].to_i64()
+    let b3: i64 = buf[3].to_i64()
+    b0 + (b1 * 256) + (b2 * 65536) + (b3 * 16777216)
+}
+
+test "mode validation covers supported operations" {
+    assert valid_mode(1)
+    assert valid_mode(5)
+    assert !valid_mode(0)
+    assert !valid_mode(6)
+}
+
+test "little-endian u32 prefix decoding" {
+    let bytes: [u8; 4] = [0x78, 0x56, 0x34, 0x12]
+    assert decode_u32_le(bytes) == 305419896
+}
