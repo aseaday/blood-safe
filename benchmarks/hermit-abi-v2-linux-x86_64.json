@@ -1,0 +1,185 @@
+{
+  "qemu": "QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20)",
+  "runs": 11,
+  "variants": {
+    "compute": {
+      "elf_bytes": 3496824,
+      "text_bytes": 1699980,
+      "symbols": {
+        "tcp": 0,
+        "loopback": 0,
+        "virtio_fs": 0,
+        "memfs": 69
+      },
+      "wasm_sha256": "5935eacce8c3c4105cb0ffa353e002aba26c602d2db8c463bd9e99bb9bac579b",
+      "entry_ms": [
+        26.759,
+        25.812,
+        18.769,
+        18.862,
+        31.136,
+        18.358,
+        18.915,
+        18.693,
+        18.016,
+        18.061,
+        19.273
+      ],
+      "median_ms": 18.862
+    },
+    "orders": {
+      "elf_bytes": 3548448,
+      "text_bytes": 1723788,
+      "symbols": {
+        "tcp": 0,
+        "loopback": 0,
+        "virtio_fs": 0,
+        "memfs": 69
+      },
+      "wasm_sha256": "aa2627e10b54e318b1919a9dea66ea5e93a096e46a81a23373f4bfd8b35bb10e",
+      "entry_ms": [
+        16.303,
+        18.53,
+        17.778,
+        27.275,
+        19.243,
+        27.036,
+        17.96,
+        18.588,
+        17.512,
+        19.345,
+        18.027
+      ],
+      "median_ms": 18.53
+    },
+    "orders-stats": {
+      "elf_bytes": 3579840,
+      "text_bytes": 1740760,
+      "symbols": {
+        "tcp": 0,
+        "loopback": 0,
+        "virtio_fs": 0,
+        "memfs": 69
+      },
+      "wasm_sha256": "aa2627e10b54e318b1919a9dea66ea5e93a096e46a81a23373f4bfd8b35bb10e",
+      "entry_ms": [
+        19.366,
+        20.654,
+        20.694,
+        22.539,
+        21.824,
+        21.418,
+        22.483,
+        21.834,
+        21.257,
+        21.658,
+        24.234
+      ],
+      "median_ms": 21.658
+    },
+    "orders-tcp": {
+      "elf_bytes": 3744696,
+      "text_bytes": 1828308,
+      "symbols": {
+        "tcp": 17,
+        "loopback": 4,
+        "virtio_fs": 0,
+        "memfs": 69
+      },
+      "wasm_sha256": "aa2627e10b54e318b1919a9dea66ea5e93a096e46a81a23373f4bfd8b35bb10e",
+      "entry_ms": [
+        22.38,
+        23.561,
+        22.369,
+        23.348,
+        23.522,
+        24.557,
+        22.86,
+        22.357,
+        22.68,
+        21.336,
+        20.492
+      ],
+      "median_ms": 22.68
+    },
+    "orders-fs": {
+      "elf_bytes": 3729088,
+      "text_bytes": 1815984,
+      "symbols": {
+        "tcp": 0,
+        "loopback": 0,
+        "virtio_fs": 94,
+        "memfs": 69
+      },
+      "wasm_sha256": "aa2627e10b54e318b1919a9dea66ea5e93a096e46a81a23373f4bfd8b35bb10e",
+      "entry_ms": [
+        22.392,
+        22.875,
+        22.509,
+        21.58,
+        30.923,
+        36.396,
+        21.383,
+        21.201,
+        24.189,
+        21.183,
+        21.213
+      ],
+      "median_ms": 22.392
+    },
+    "orders-both": {
+      "elf_bytes": 3904648,
+      "text_bytes": 1906016,
+      "symbols": {
+        "tcp": 16,
+        "loopback": 3,
+        "virtio_fs": 88,
+        "memfs": 69
+      },
+      "wasm_sha256": "aa2627e10b54e318b1919a9dea66ea5e93a096e46a81a23373f4bfd8b35bb10e",
+      "entry_ms": [
+        27.27,
+        27.414,
+        26.484,
+        28.003,
+        29.158,
+        28.162,
+        26.944,
+        27.297,
+        46.636,
+        29.752,
+        26.307
+      ],
+      "median_ms": 27.414
+    },
+    "commerce": {
+      "elf_bytes": 3640696,
+      "text_bytes": 1776556,
+      "symbols": {
+        "tcp": 0,
+        "loopback": 0,
+        "virtio_fs": 0,
+        "memfs": 69
+      },
+      "wasm_sha256": "d6c7cbf4928be979c9b9b72bfc4fd53efb18cf3820473a63ce4bf142b62449c2",
+      "entry_ms": [
+        27.972,
+        17.915,
+        16.097,
+        15.858,
+        17.986,
+        18.327,
+        17.973,
+        17.754,
+        17.783,
+        18.482,
+        18.124
+      ],
+      "median_ms": 17.973
+    }
+  },
+  "host": "x86_64-unknown-linux-gnu",
+  "git_head": "9c6b9c26b60767cc23c0595d9ad9a0210b740d87",
+  "hermit_kernel_rev": "78b970a3856e4d1cc97f1dc89f66ea33e270e5ca",
+  "blood_version": "blood 0.0.25 (store vintage #e480e909)"
+}

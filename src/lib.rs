@@ -47,6 +47,7 @@ pub struct RunStats {
     pub host_calls_used: u32,
 }
 
+#[allow(dead_code)]
 struct GrantHost<'a>(&'a Grant<'a>);
 
 impl HostOps for GrantHost<'_> {

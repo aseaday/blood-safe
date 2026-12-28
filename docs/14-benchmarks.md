@@ -6,8 +6,10 @@
 |---|---|---|
 | 原生权限与审计 | Rust、WAT、Unix 套接字、SQLite | [测试目录](../tests)、[服务演示](../scripts/service-smoke.sh) |
 | 模块替换 | 固定策略、100 个生成变体、两个租户 | [演化协议](13-ai-evolution.md) |
-| SDK 接入前的 ARM64 对照 | 六种 Hermit 镜像，每种 11 轮 | [原始 JSON](../benchmarks/hermit-arm64.json) |
-| SDK v1 的 ARM64 对照 | 同类矩阵，含共享 ABI 预检 | [原始 JSON](../benchmarks/hermit-sdk-v1.json) |
+| SDK 接入前的 ARM64 对照（macOS arm64） | 六种 Hermit 镜像，每种 11 轮 | [原始 JSON](../benchmarks/hermit-arm64.json) |
+| SDK v1 的 ARM64 对照（macOS arm64） | 同类矩阵，含共享 ABI 预检 | [原始 JSON](../benchmarks/hermit-sdk-v1.json) |
+| ABI v2 与多原语对照（Linux x86_64, QEMU 8.2.2 TCG） | 六种原矩阵 + Blood 多文件 `commerce` 镜像，每种 11 轮 | [原始 JSON](../benchmarks/hermit-abi-v2-linux-x86_64.json) |
+| M6 四组基线快照（Linux x86_64） | A/B/C 原生对比 + D Hermit `commerce` 指标 | [原始 JSON](../benchmarks/m6-evolution-baseline.json) |
 
 完整复现运行 `./scripts/hermit.sh`。已存在全部六套产物时，运行 `python3 scripts/hermit-boot.py --benchmark 11`。后者不会编译刚修改的源代码。测试使用 QEMU TCG、ARM64 virt、单虚拟 CPU、512 MiB、无外部网卡。六种镜像逐轮轮换先后顺序，设单次 30 秒限时。
 
@@ -19,7 +21,7 @@
 - 从串口提取 Jumping into application 时间戳并转为毫秒，保留每轮值和中位数。该时间点早于业务执行，排除 QEMU 进程启动、装载和早期未计时阶段。
 - 核对 AEGIS 输出、实际内核特性、统计任务状态、退出码和关机标记。失败的运行不能当作零耗时或从报告中静默剔除。当前验证器遇到失败会中止，目标目录中的旧报告可能仍然存在。
 
-SDK v1 记录里，订单双组件版本相对于基础订单镜像增加 354536 字节 ELF、182300 字节代码段。两组进入应用的中位时间分别为 17.506 和 11.291 ms。差值是本次观测，不保证在物理机、不同工具链或不同宿主负载下复现。
+SDK v1 记录（macOS arm64, QEMU 11.1.4）里，订单双组件版本相对于基础订单镜像增加 354,536 字节 ELF、182,300 字节代码段（中位 17.506 vs 11.291 ms）。ABI v2 新记录（Linux x86_64, QEMU 8.2.2 TCG, Blood 0.0.25）里，`orders-both` 相对 `orders` 增加 356,200 字节 ELF、182,228 字节代码段（中位 27.414 vs 18.530 ms）；启用全部四类能力（`orders` + `secrets` + `network` + `storage`）的 Blood 多文件 `commerce` 镜像为 3,640,696 字节 ELF、1,776,556 字节 `.text`、中位 17.973 ms，且保持 0 TCP / 0 回环 / 0 Virtio-FS 符号。不同主机和 QEMU 版本的毫秒耗时不能直接跨平台对比。
 
 ## 规划中的四组实验
 
