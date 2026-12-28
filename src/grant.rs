@@ -135,8 +135,14 @@ impl<'a> Grant<'a> {
     }
 
     fn reserve_host_call(&self) -> Result<()> {
+        self.reserve_calls_for_delegation(1)
+    }
+
+    pub(crate) fn reserve_calls_for_delegation(&self, count: u32) -> Result<()> {
         self.remaining
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                n.checked_sub(count)
+            })
             .map_err(|_| anyhow::anyhow!("host call budget exhausted"))?;
         Ok(())
     }
