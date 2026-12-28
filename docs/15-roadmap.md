@@ -19,11 +19,11 @@
 | M1 组合授权 | 已实现并验证 | [`src/flow.rs`](../src/flow.rs)、[`tests/flow.rs`](../tests/flow.rs)、[ADR 0005](adr/0005-flow-control.md) | 侧信道界定 |
 | M2 Secret | 已实现并验证 | [`src/secret.rs`](../src/secret.rs)、[`tests/primitives.rs`](../tests/primitives.rs) | 真实 KMS 托管评估 |
 | M3 Network | 已实现并验证（内存替身） | [`src/network.rs`](../src/network.rs)、[`tests/primitives.rs`](../tests/primitives.rs) | 真实外联与重定向策略另行评估 |
-| M4 Storage 与迁移 | 已实现并验证（内存后端） | [`src/storage.rs`](../src/storage.rs)、[`src/migration.rs`](../src/migration.rs)、[`tests/delegation_and_migration.rs`](../tests/delegation_and_migration.rs) | 持久化存储后端 |
-| M5 平台一致性 | 已实现并验证 | [`src/parity.rs`](../src/parity.rs)、[`platform/hermit/src/main.rs`](../platform/hermit/src/main.rs)、`hermit-boot.py commerce` | 真实身份与持久审计在 Hermit 上落地 |
-| 委托（F04） | 已实现并验证 | [`src/delegation.rs`](../src/delegation.rs)、[`tests/delegation_and_migration.rs`](../tests/delegation_and_migration.rs)、[ADR 0007](adr/0007-delegation.md) | 按需评估策略配置化 |
-| 形式化验证 | 参考模型与差分测试已实现 | [`src/model.rs`](../src/model.rs)、[`tests/formal_model.rs`](../tests/formal_model.rs) | 引入独立 Verus 机器证明目标 |
-| M6 演化研究 | 四组基准框架已就绪 | [`tests/evolution_suite.rs`](../tests/evolution_suite.rs)、[`benchmarks/evolution_bench.py`](../benchmarks/evolution_bench.py) | 运行多轮真实 LLM 演化实验收集长期数据 |
+| M4 Storage 与迁移 | 已实现并验证（内存 + SQLite） | [`src/storage.rs`](../src/storage.rs)、[`src/migration.rs`](../src/migration.rs)、[`tests/phase5_persistence_identity_release.rs`](../tests/phase5_persistence_identity_release.rs) | 按业务接入外部存储实现 `StorageBackend` |
+| M5 平台一致性与 Blood ABI v2 | 已实现并验证 | [`src/parity.rs`](../src/parity.rs)、[`examples/commerce/`](../examples/commerce/lib.blood)、[`benchmarks/hermit-abi-v2-linux-x86_64.json`](../benchmarks/hermit-abi-v2-linux-x86_64.json) | 真实外部身份与远程审计在 Hermit 上落地 |
+| 身份时代、委托与发布链 | 已实现并验证 | [`src/identity.rs`](../src/identity.rs)、[`src/delegation.rs`](../src/delegation.rs)、[`src/release.rs`](../src/release.rs)、[ADR 0007](adr/0007-delegation.md) | 生产非对称签名与组织审批流水线 |
+| 形式化验证 | Verus 机器证明 + 差分验证已通过 | [`verification/verus/grant_core.rs`](../verification/verus/grant_core.rs)（11 verified, 0 errors）、[`tests/formal_model.rs`](../tests/formal_model.rs) | 并发线性化点与更广原语集合建模 |
+| M6 演化研究 | 四组基准与基线数据已就绪 | [`tests/evolution_suite.rs`](../tests/evolution_suite.rs)、[`benchmarks/m6-evolution-baseline.json`](../benchmarks/m6-evolution-baseline.json) | 运行多轮真实大模型演化实验收集长期 token 数据 |
 
 ## 需要显式决策的事项
 

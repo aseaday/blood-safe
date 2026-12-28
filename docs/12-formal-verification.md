@@ -1,6 +1,6 @@
 # 12 形式化验证计划
 
-**状态：纯参考状态机模型（[`src/model.rs`](../src/model.rs)）、9,330 个可达状态的有界穷举验证以及与真实 `Grant` + Wasmi 运行时的差分对照测试（[`tests/formal_model.rs`](../tests/formal_model.rs)）已实现并通过；Verus 机器检查证明尚未接入工具链。** 优先验证可独立建模的授权内核，保留宿主、解释器和平台假设的清单。
+**状态：已完成双轨验证——（1）独立 Verus 机器检查证明（[`verification/verus/grant_core.rs`](../verification/verus/grant_core.rs)，`Verus 0.2026.12.27.fb52791`，`11 verified, 0 errors`）；（2）纯参考状态机模型 [`src/model.rs`](../src/model.rs) 的 9,330 个可达状态有界穷举及与真实 `Grant` + Wasmi 运行时的差分对照测试（[`tests/formal_model.rs`](../tests/formal_model.rs)）。** 普通 `cargo build` / `cargo test` 不依赖 Verus 工具链。
 
 ## 安全命题的边界
 
@@ -14,27 +14,31 @@ Inv(M, s) ∧ Replace(P, P')       ⇒ Inv(M, s)  当替换不修改可信状态
 
 如果替换动作包含迁移、重新授权或数据复制，就需要独立的转移关系。若目标改为证明不泄漏信息，单条轨迹的归纳性质通常不够，需要比较不同秘密输入下的可观察行为，并为获准披露定义例外。
 
-## 首个模型
+## 已完成机器检查的证明核心
 
-把授权抽象为不可变的 tenant、allowed、initial、deadline 和可变的 remaining、revoked、events。时钟参数只能单调推进。将数据库抽象为按租户与 ID 索引的部分映射。事件记录至少区分签发、扣费、交给后端、结果交付、拒绝、撤销。
+[`verification/verus/grant_core.rs`](../verification/verus/grant_core.rs) 建模了 `GrantCore`（`tenant_id`、`allowed`、`initial`、`deadline_ms`、`now_ms`、`remaining`、`revoked`、`tainted_orders`、`backend_reads`、`deliveries`、`active_module_id`、`last_lookup_tenant`）与单次消费线性令牌 `ReservationToken`，在全部转移上机器证明全局归纳不变量 `inv()`：
 
-| 转移 | 前置条件或检查 | 证明义务 |
-|---|---|---|
-| Issue | 主体已由可信侧绑定，额度有界 | 初始剩余量合法，主体一致 |
-| ReserveRead | 未撤销、有效、具备允许项、余额大于零 | 原子减一，无下溢，令牌不可重复消费 |
-| Lookup | 持有预留且资源匹配 | 后端索引只使用绑定租户 |
-| Deliver | 操作完成且交付检查允许 | 失败后无成功交付，已扣费用不重复扣减 |
-| Revoke | 可信侧触发 | 撤销位单调，不恢复已撤销授权 |
-| Replace | 保留同一授权，替换不可信模块 | 余额、截止时间、主体与撤销位不变 |
+| 转移 / 定理 | 机器检查的证明义务 |
+|---|---|
+| `GrantCore::issue` | `initial <= 10_000 ∧ deadline_ms > 0 ⇒ inv()`，初始余额与租户一致 |
+| `GrantCore::advance_clock` | 单调时钟推进保持 `inv()` 且不改变任何授权计数 |
+| `GrantCore::reserve_read` | 仅在活跃、获准且余额 > 0 时原子减一（无下溢）并提前置 `tainted_orders = true` |
+| `GrantCore::lookup` | 消费单次线性 `ReservationToken`，强制 `last_lookup_tenant == tenant_id` 且 `backend_reads <= initial - remaining` |
+| `GrantCore::deliver` | 仅在活跃且 `deliveries < backend_reads` 时交付，失败不重复扣费 |
+| `GrantCore::revoke` | 撤销位单调，不恢复已撤销授权 |
+| `GrantCore::replace_guest` | 替换模块不改变余额、截止时间、租户、撤销位与来源污点 |
+| `GrantCore::check_public_egress` | 撤销、过期、缺出站授权或已染污订单来源时一律拒绝仅公开出口（F02） |
+| `derive_child_budget` | 从父预算切分 `reserved` 满足 `parent_after + child_initial == parent_remaining`（F04） |
+| `lemma_taint_survives_replacement_and_blocks_public_egress` | 替换模块后污点保留并持续阻断公开出口 |
 
-核心算术性质为 0 ≤ remaining ≤ initial，进入后端次数 ≤ initial − remaining。考虑扣费后未完成的路径，不能简单把成功次数视作扣费次数。
+复现命令（独立安装校验固定 SHA-256 的 Verus 发行包）：
 
-## 建议实施顺序
+```sh
+./scripts/verify-verus.sh
+# 实测输出（Verus 0.2026.12.27.fb52791 / rustc 1.100.1-x86_64-unknown-linux-gnu）：
+# verification results:: 11 verified, 0 errors
+```
 
-1. 写与 Rust 无关的纯状态转移表。枚举极小状态空间覆盖 0、1、2 次额度，命中、未命中、错误、过期与撤销。
-2. 将检查与扣费拆成可验证的纯函数，保持原生和 Hermit 测试通过。在独立验证目标中引入 Verus，不让实验工具链成为普通编译前提。
-3. 用相同事件序列运行参考模型和真实 Grant，对比后端访问、额度后果和错误。差异必须有最小反例。
-4. 加入并发调度与原子扣费的线性化点。区分撤销前已开始的在途操作与撤销后才开始的新操作。先精确说明代码当前能保证什么，再评估是否加强。
-5. 记录工具版本、证明命令、受信函数、未证公理和剩余义务。模型证明、Rust 实现对应关系和实际部署证据分别报告。
+## 剩余边界与未证假设
 
-首个模型不证明 Wasmi、LLVM、硬件、Hermit、SQL 查询实现、UID 提供者、外部 I/O 或日志存储正确。每项环境假设都要关联到实际适配器测试或已知缺口。
+Verus 证明覆盖上述纯抽象核心，[`tests/formal_model.rs`](../tests/formal_model.rs) 用相同事件轨迹差分对照 `GrantModel` 与真实 `Grant` + Wasmi 运行时。该证明**不证明** Wasmi 解释器、LLVM/rustc 编译器、硬件、Hermit 内核、SQLite 查询引擎、操作系统 UID 提供者、原子内存序下的并发线性化点、外部 I/O 或日志存储的正确性；这些环境假设由对应集成测试与平台回归独立守卫。

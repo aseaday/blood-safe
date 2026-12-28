@@ -28,7 +28,7 @@
 
 ## 当前可以依赖的开发基线
 
-- 已实现一条受限订单读取链路，以及无外部导入的计算样例。两者可通过同一 SDK、校验器和 Wasmi 执行器运行。
-- 已验证 macOS arm64 本地服务、SQLite 审计、ARM64 QEMU 启动实验。Hermit 入口使用测试身份和内存数据。Linux 代码路径缺少实机记录。
-- 尚未交付通用生产部署、跨租户共享、写事务、密钥托管、网络外发、对象存储、委托、信息流执行器和 Verus 证明。
+- 已实现 ABI v1（纯计算、订单读取）与 ABI v2 有界线性内存缓冲区协议（Secret、Network 内存替身、Storage 内存/SQLite 持久后端），以及请求级信息流判定（M1）、单调会话时代、能力委托（F04）、状态迁移器与可核验发布记录链。
+- 已验证原生 Linux x86_64 全部 49 项 Rust 测试、Unix 套接字 SQLite 服务隔离、多文件 Blood ABI v2 样例（[`examples/commerce/`](../examples/commerce/lib.blood)）、ARM64 Hermit 6×11 矩阵 + `commerce` 11 轮 QEMU 启动实测（[`benchmarks/hermit-abi-v2-linux-x86_64.json`](../benchmarks/hermit-abi-v2-linux-x86_64.json)），以及独立 Verus 机器检查证明（[`verification/verus/grant_core.rs`](../verification/verus/grant_core.rs)，`11 verified, 0 errors`）。
+- 尚未交付生产上线配套（真实 KMS 托管、真实受控外网评估、外部身份认证服务、非对称制品签名与组织审批流水线、侧信道防护以及真实大模型多轮长期演化 token 数据）。
 - 文档分工为本手册记录设计和依据，根 README 提供运行方法，AGENTS.md 指导开发。一个新功能从“设计”转为“已验证”时，应补上源码位置、失败测试和适用平台。
