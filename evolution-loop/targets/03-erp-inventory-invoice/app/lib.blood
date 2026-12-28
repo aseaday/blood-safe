@@ -1,7 +1,7 @@
 namespace erp_core
 
 @export("handle")
-pub fn handle() -> i32 needs { Http, Data, Identity, Clock, Secret } {
+pub fn handle() -> i32 needs { Http, Data, Storage, Network, Identity, Clock, Secret } {
     let method_buf: [u8; 16] = [0; 16]
     let mlen = Http.method(mut method_buf)
     let path_buf: [u8; 256] = [0; 256]
@@ -115,6 +115,25 @@ pub fn handle() -> i32 needs { Http, Data, Identity, Clock, Secret } {
         let ilen6 = extract_path_param(path_buf, plen, b"/api/v1/invoices/", b"/void", mut id_buf)
         if ilen6 > 0 {
             return handle_void_invoice(id_buf, ilen6.to_u64())
+        }
+        let ilen7 = extract_path_param(path_buf, plen, b"/api/v1/invoices/", b"/export", mut id_buf)
+        if ilen7 > 0 {
+            let body: [u8; 16384] = [0; 16384]
+            let blen = Http.body(mut body)
+            let blen_u: u64 = if blen > 0 { blen.to_u64() } else { 0 }
+            return handle_export_invoice(id_buf, ilen7.to_u64(), body, blen_u)
+        }
+        let ilen8 = extract_path_param(path_buf, plen, b"/api/v1/invoices/", b"/notify-tax", mut id_buf)
+        if ilen8 > 0 {
+            return handle_notify_tax(id_buf, ilen8.to_u64())
+        }
+    }
+
+    if eq_prefix(method_buf, mlen, b"GET") {
+        let id_buf: [u8; 128] = [0; 128]
+        let ilen = extract_path_param(path_buf, plen, b"/api/v1/invoices/", b"/document", mut id_buf)
+        if ilen > 0 {
+            return handle_get_invoice_document(id_buf, ilen.to_u64())
         }
     }
 

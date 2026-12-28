@@ -372,3 +372,35 @@
   - `./evolution-loop/scripts/loop-check.sh`：**ALL CHECKS PASSED**（`cargo fmt --check`、`clippy -D warnings`、全量 `cargo test --locked`、Hermit fmt、`orders`/`compute`/`commerce` 回归、Target 1 13/13 Hurl / 157 请求、Target 2 4/4 Hurl / 21 请求 + 宿主 Webhook 校验、Target 3 `erp_core` 4/4 Blood 单测 + `01` 11/11 + `02` 14/14 + `03` 12/12 全部通过）。
 - **未运行项与限制**：未在 QEMU 重跑 Hermit 镜像矩阵（本轮未触碰可信内核与 Builder）；Target 3 仅剩最后 1 个切片 `S3-06`。
 - **下一轮（Iteration 19 — 最终收官切片 `S3-06`）最小任务**：攻克 Target 3 收官切片 **`S3-06`（>4 KiB 发票文档导出 Storage + 宿主受控降级税务 Webhook M1 Flow）** — 在 `erp_core/manifest.yaml` 增量声明只读目标集合 `tax_reports`、`declassifications: [tax_report]`（剥离 `internal_bank_ref`）、`storage`（`max_bytes: 262144`、`max_object_bytes: 32768`、`write_roles: [accountant, admin]`）、`network.operations[tax_webhook]`（`allow_sources: [public, { declassified: tax_report }]`）与 3 条路由（`/export`、`/document`、`/notify-tax`），重新生成同步 SDK，在纯 Blood `invoicing.blood` 实现文档导出/读取/降级外发，补充跨能力 ERP 端到端恶意 Wasm 替换防泄密安全测试，接入 `04_invoice_export_and_tax_webhook.hurl`（6 步）+ 宿主 Webhook 零隐私字段校验，跑通全量 `loop-check.sh` 后将 Target 3 与顶层状态设为 `completed`、提交本地分支并删除自动循环触发器！
+
+## Iteration 19 — 完成 `S3-06` 与 **全部 3 大开源靶标 100% 收官（Loop Completed）**（2026-12-28）
+
+- **目标**：攻克 Target 3 最后一个切片 `S3-06`（`04_invoice_export_and_tax_webhook.hurl`，6 步），将大对象 `Storage`（>4 KiB + `write_roles`）与受控降级 `Data.declassify` + `Network` M1 信息流门禁在 ERP 场景端到端贯通，并完成全量开源驱动原语迭代循环收官与定时触发器自动停机。
+- **核心改动**：
+  - **清单与生成 SDK**：
+    - `evolution-loop/targets/03-erp-inventory-invoice/app/manifest.yaml`：增量声明 3 条路由（`POST /api/v1/invoices/{id}/export`、`GET /api/v1/invoices/{id}/document`、`POST /api/v1/invoices/{id}/notify-tax`，全部宿主强制 `required_roles: [accountant, admin]`）、只读目标集合 `tax_reports`、宿主受控降级规则 `declassifications: [tax_report]`（从 `invoices` 投影至 `tax_reports`，宿主强剥离 `internal_bank_ref`）、大对象 `storage`（`operations: [read, write]`、`max_bytes: 262144`、`max_object_bytes: 32768`、`write_roles: [accountant, admin]`，最小权限不开放 `delete`）及 `network.operations[tax_webhook]`（`allow_sources: [public, { declassified: tax_report }]`），将 `compute.fuel` 提升至 `20000000`。
+    - `evolution-loop/targets/03-erp-inventory-invoice/app/{aegis.blood,package.blood}`：经 `aegis-sdk generate` 重新生成同步（暴露 `Data.declassify`、`Storage.{get,put}`、`Network.call`，保持零 `Data.delete`/`Storage.delete`）。
+  - **纯 Blood 业务逻辑**：
+    - `evolution-loop/targets/03-erp-inventory-invoice/app/invoicing.blood` & `lib.blood`：实现 `handle_export_invoice`（先调 `Data.declassify("tax_report", id)` 在宿主剥离 `internal_bank_ref`，拼入 >5 KiB `notes_blob` 写入租户 `Storage`）、`handle_get_invoice_document`（从 `Storage` 完整取回并回传准确字节数）与 `handle_notify_tax`（仅调 `Data.declassify("tax_report", id)` + `Network.call("tax_webhook", proj)`，保持干净 `Declassified` 污点供 M1 门禁校验），并扩展 Blood 单测覆盖全部新路由参数提取与文档键生成。
+  - **跨能力安全测试（允许 + 拒绝 + 恶意 Wasm 替换，宿主侧观测）**：
+    - `tests/data_transactions.rs` 新增 `erp_cross_capability_export_and_declassified_tax_webhook_security`（全套件 7/7）：直接加载 `erp_core` 真实清单验证——`clerk` 访问 `/export`/`/notify-tax` 在启动 Wasm 前被拒且 0 Webhook 出网；`accountant` 合法降级外发精确产生 1 次脱敏 `tax_webhook`（宿主实测含 `INV-EXP-1` 且零 `PRIVATE-BANK-ROUTING`/`internal_bank_ref`）；恶意 `accountant` Wasm 读取原始 `invoices` 再调 `declassify` 试图洗白污点外发被 M1 硬阻断（0 额外出网）；恶意 `clerk` Wasm 在允许路由 `/api/order/so` 试图覆盖导出文档被 `storage.write_roles` 硬阻断（原 6000 字节文档完好）。
+  - **完整 ERP 契约回归与宿主脱敏校验**：
+    - `evolution-loop/targets/03-erp-inventory-invoice/run-conformance.sh`：注入 >5 KiB `invoice_doc_padding`，串联全部 4/4 ERP 冻结 Hurl 套件（43 请求），并在宿主网关日志断言恰好收到 1 次 `WEBHOOK_DELIVERED tax_webhook` 且绝不含 `PRIVATE-BANK-ROUTING`/`internal_bank_ref`。
+- **全周期总收官成果（Iterations 0–19，共 7 份 ADR / 9 项原语缺口全清零 / 3 大开源靶标 18/18 切片全绿）**：
+  - **沉淀的可信原语体系（ADR 0008–0014，解决 `GAP-001`–`GAP-009`）**：
+    1. **ADR 0008**（`GAP-001`）：ABI v3 结构化 HTTP 请求/响应入口与网关前门禁；
+    2. **ADR 0009**（`GAP-002`/`003`/`005`）：不可伪造 `SubjectContext` & RBAC、受控密码 KDF/签发 `Secret` 原语与粗粒度 `Clock`；
+    3. **ADR 0010**（`GAP-004`）：声明式通用受控 `Data` 原语（零任意 SQL、租户/主体隔离、唯一约束、白名单过滤分页、CAS 乐观锁，内存+SQLite 双后端）；
+    4. **ADR 0011**（`GAP-009`）：宿主强制 HTTP `required_roles`、Data `allowed_roles` 与字段级白名单读投影 `readable_fields`（含反侧信道约束）；
+    5. **ADR 0012**（`GAP-006`）：宿主受控信息流降级 `aegis_data_declassify` 与 `FlowSource::Declassified`（单调污点防洗白）；
+    6. **ADR 0013**（`GAP-007`）：64 KiB 大对象受控 `Storage`、原子租户配额与 `storage.write_roles` 写/删 RBAC；
+    7. **ADR 0014**（`GAP-008`）：声明式有界多记录原子事务原语 `aegis_data_tx`（`expected_version` + 反侧信道 `if_match`，并发防超卖与只追加账本保护）。
+  - **三大开源靶标 100% 行为一致性验证**：
+    - **Target 1 (`01-realworld-cms` — `realworld-apps/realworld`)**：7/7 切片通过，**13/13** 官方未修改 Hurl 套件（157 请求）全绿；
+    - **Target 2 (`02-ghost-cms-core` — `TryGhost/Ghost`)**：5/5 切片通过，**4/4** 冻结 Hurl 套件（21 请求）+ 宿主 Webhook 零泄密断言全绿；
+    - **Target 3 (`03-erp-inventory-invoice` — `inventree/InvenTree` + `crater-invoice-inc/crater`)**：6/6 切片通过，**4/4** 冻结 Hurl 套件（43 请求）+ 宿主税务 Webhook 零泄密断言全绿。
+  - **基线零退化**：全量 `I01–I07` 与 `F01–F04` 安全不变量保持，`orders`/`compute`/`commerce` 示例与 Hermit 显式拒绝基线零退化。
+- **验证命令与结果**：
+  - `cargo fmt && cargo test --locked --test data_transactions`：**7/7 通过**。
+  - `./evolution-loop/scripts/loop-check.sh && cargo check --locked --no-default-features --lib && cargo fmt --manifest-path platform/hermit/Cargo.toml --check`：**ALL CHECKS PASSED**。
+- **自动停机**：已按 `LOOP_PROTOCOL.md` 将 `evolution-loop/state.json` 置为 `completed`、本地提交并删除定时循环触发器 `blood-safe-oss-primitive-loop`。

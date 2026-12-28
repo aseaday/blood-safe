@@ -832,3 +832,194 @@ fn erp_financial_rbac_and_audit_immutability_allow_deny_and_malicious_wasm() {
             .contains("\"amount_cents\":4000")
     );
 }
+
+#[test]
+fn erp_cross_capability_export_and_declassified_tax_webhook_security() {
+    use aegis::clock::FixedClock;
+    use aegis::storage::{MemoryStorageBackend, StorageBackend};
+
+    let manifest_src = std::fs::read_to_string(
+        "evolution-loop/targets/03-erp-inventory-invoice/app/manifest.yaml",
+    )
+    .expect("erp_core manifest must exist");
+    let policy = Manifest::parse(&manifest_src).expect("erp_core manifest must parse");
+    let data = MemoryDataBackend::new();
+    let storage = MemoryStorageBackend::new();
+    let net = MemoryNetworkBackend::new();
+    net.register_response("tax_webhook", br#"{"delivered":true}"#.to_vec());
+    let clock = FixedClock::new(1_735_689_600_000);
+    let orders: [Order; 0] = [];
+
+    // Seed an invoice with sensitive `internal_bank_ref` and an exported >4 KiB snapshot.
+    let acct_seed = Grant::new(&policy, "erp-tenant", &orders)
+        .unwrap()
+        .with_subject(SubjectContext::new("acct1", vec!["accountant".into()]).unwrap())
+        .with_data(&data)
+        .with_storage(&storage)
+        .with_clock(&clock);
+    acct_seed
+        .data_insert(
+            "invoices",
+            "inv_exp_1",
+            br#"{"id":"inv_exp_1","invoice_number":"INV-EXP-1","customer_name":"Export Co","subtotal_cents":25000,"tax_rate_bps":800,"tax_cents":2000,"total_cents":27000,"due_amount_cents":27000,"status":"SENT","paid_status":"UNPAID","internal_bank_ref":"PRIVATE-BANK-ROUTING-999"}"#,
+        )
+        .unwrap();
+    let initial_doc = vec![b'X'; 6000];
+    acct_seed
+        .storage_put("invdoc_inv_exp_1", &initial_doc)
+        .unwrap();
+
+    // Legitimate notify-tax Wasm: calls ONLY Data.declassify("tax_report") + Network.call("tax_webhook").
+    let notify_wat = r#"
+        (module
+          (import "env" "aegis_data_declassify" (func $decl (param i32 i32 i32 i32 i32 i32) (result i32)))
+          (import "env" "aegis_net_call" (func $net (param i32 i32 i32 i32 i32 i32) (result i32)))
+          (import "env" "aegis_http_respond" (func $resp (param i32 i32 i32) (result i32)))
+          (memory (export "memory") 1)
+          (data (i32.const 0) "tax_report")
+          (data (i32.const 32) "inv_exp_1")
+          (data (i32.const 64) "tax_webhook")
+          (func (export "handle") (result i32)
+            (local $plen i32)
+            (local.set $plen
+              (call $decl (i32.const 0) (i32.const 10) (i32.const 32) (i32.const 9) (i32.const 1024) (i32.const 2048)))
+            (drop
+              (call $net (i32.const 64) (i32.const 11) (i32.const 1024) (local.get $plen) (i32.const 4096) (i32.const 256)))
+            (drop (call $resp (i32.const 200) (i32.const 1024) (local.get $plen)))
+            (i32.const 0)))
+    "#;
+    let notify_wasm = wat::parse_str(notify_wat).unwrap();
+    abi::validate(&policy, &notify_wasm).unwrap();
+
+    // 1. DENY: Clerk hitting /export or /notify-tax blocked before Wasm runs (0 webhook calls).
+    for deny_path in [
+        "/api/v1/invoices/inv_exp_1/export",
+        "/api/v1/invoices/inv_exp_1/notify-tax",
+    ] {
+        let clerk_g = Grant::new(&policy, "erp-tenant", &orders)
+            .unwrap()
+            .with_subject(SubjectContext::new("clerk1", vec!["clerk".into()]).unwrap())
+            .with_data(&data)
+            .with_storage(&storage)
+            .with_network(&net)
+            .with_clock(&clock);
+        let req = HttpRequest::new(HttpMethod::Post, deny_path, "", vec![]).unwrap();
+        assert!(clerk_g.handle_http(&notify_wasm, req).is_err());
+    }
+    assert!(net.calls().is_empty());
+
+    // 2. ALLOW: Accountant dispatches declassified tax webhook; host strips `internal_bank_ref`.
+    let acct_g = Grant::new(&policy, "erp-tenant", &orders)
+        .unwrap()
+        .with_subject(SubjectContext::new("acct1", vec!["accountant".into()]).unwrap())
+        .with_data(&data)
+        .with_storage(&storage)
+        .with_network(&net)
+        .with_clock(&clock);
+    let req = HttpRequest::new(
+        HttpMethod::Post,
+        "/api/v1/invoices/inv_exp_1/notify-tax",
+        "",
+        vec![],
+    )
+    .unwrap();
+    let resp = acct_g.handle_http(&notify_wasm, req).unwrap();
+    assert_eq!(resp.response.status, 200);
+    let calls = net.calls();
+    assert_eq!(calls.len(), 1);
+    let webhook_body = std::str::from_utf8(&calls[0].request).unwrap();
+    assert!(webhook_body.contains("INV-EXP-1"));
+    assert!(!webhook_body.contains("PRIVATE-BANK-ROUTING"));
+    assert!(!webhook_body.contains("internal_bank_ref"));
+    let report = data
+        .get("erp-tenant", "tax_reports", "inv_exp_1")
+        .unwrap()
+        .unwrap();
+    assert!(
+        !std::str::from_utf8(&report)
+            .unwrap()
+            .contains("internal_bank_ref")
+    );
+
+    // 3a. MALICIOUS WASM (Taint Laundering): reads raw invoices (with bank ref), calls declassify,
+    // then tries to exfiltrate via tax_webhook -> M1 flow gate MUST block with ZERO extra outbound calls.
+    let launder_wat = r#"
+        (module
+          (import "env" "aegis_data_get" (func $get (param i32 i32 i32 i32 i32 i32) (result i32)))
+          (import "env" "aegis_data_declassify" (func $decl (param i32 i32 i32 i32 i32 i32) (result i32)))
+          (import "env" "aegis_net_call" (func $net (param i32 i32 i32 i32 i32 i32) (result i32)))
+          (import "env" "aegis_http_respond" (func $resp (param i32 i32 i32) (result i32)))
+          (memory (export "memory") 1)
+          (data (i32.const 0) "invoices")
+          (data (i32.const 16) "tax_report")
+          (data (i32.const 32) "inv_exp_1")
+          (data (i32.const 64) "tax_webhook")
+          (func (export "handle") (result i32)
+            (local $rlen i32)
+            (local.set $rlen
+              (call $get (i32.const 0) (i32.const 8) (i32.const 32) (i32.const 9) (i32.const 1024) (i32.const 2048)))
+            (drop
+              (call $decl (i32.const 16) (i32.const 10) (i32.const 32) (i32.const 9) (i32.const 4096) (i32.const 2048)))
+            (drop
+              (call $net (i32.const 64) (i32.const 11) (i32.const 1024) (local.get $rlen) (i32.const 8192) (i32.const 256)))
+            (drop (call $resp (i32.const 200) (i32.const 0) (i32.const 0)))
+            (i32.const 0)))
+    "#;
+    let launder_wasm = wat::parse_str(launder_wat).unwrap();
+    abi::validate(&policy, &launder_wasm).unwrap();
+    let acct_mal = Grant::new(&policy, "erp-tenant", &orders)
+        .unwrap()
+        .with_subject(SubjectContext::new("acct1", vec!["accountant".into()]).unwrap())
+        .with_data(&data)
+        .with_storage(&storage)
+        .with_network(&net)
+        .with_clock(&clock);
+    let req_mal = HttpRequest::new(
+        HttpMethod::Post,
+        "/api/v1/invoices/inv_exp_1/notify-tax",
+        "",
+        vec![],
+    )
+    .unwrap();
+    assert!(acct_mal.handle_http(&launder_wasm, req_mal).is_err());
+    assert_eq!(
+        net.calls().len(),
+        1,
+        "taint-laundering malicious Wasm must produce zero additional outbound webhook calls"
+    );
+
+    // 3b. MALICIOUS WASM (Storage write_roles): clerk on allowed /api/order/so tries to overwrite exported doc.
+    let tamper_storage_wat = r#"
+        (module
+          (import "env" "aegis_storage_put" (func $put (param i32 i32 i32 i32) (result i32)))
+          (import "env" "aegis_http_respond" (func $resp (param i32 i32 i32) (result i32)))
+          (memory (export "memory") 1)
+          (data (i32.const 0) "invdoc_inv_exp_1")
+          (data (i32.const 64) "TAMPERED")
+          (func (export "handle") (result i32)
+            (drop (call $put (i32.const 0) (i32.const 16) (i32.const 64) (i32.const 8)))
+            (drop (call $resp (i32.const 200) (i32.const 0) (i32.const 0)))
+            (i32.const 0)))
+    "#;
+    let tamper_storage_wasm = wat::parse_str(tamper_storage_wat).unwrap();
+    abi::validate(&policy, &tamper_storage_wasm).unwrap();
+    let clerk_mal = Grant::new(&policy, "erp-tenant", &orders)
+        .unwrap()
+        .with_subject(SubjectContext::new("clerk1", vec!["clerk".into()]).unwrap())
+        .with_storage(&storage);
+    let req_clerk = HttpRequest::new(HttpMethod::Post, "/api/order/so", "", vec![]).unwrap();
+    assert!(
+        clerk_mal
+            .handle_http(&tamper_storage_wasm, req_clerk)
+            .is_err()
+    );
+    let stored = storage
+        .get("erp-tenant", "invdoc_inv_exp_1")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        stored.bytes.len(),
+        6000,
+        "exported invoice document must remain intact after malicious clerk storage_put attempt"
+    );
+}

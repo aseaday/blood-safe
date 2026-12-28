@@ -1,8 +1,8 @@
 {
   "version": 1,
   "branch": "iter/oss-driven-primitives",
-  "status": "running",
-  "iteration": 18,
+  "status": "completed",
+  "iteration": 19,
   "consecutive_failures": 0,
   "active_target": "03-erp-inventory-invoice",
   "trigger_tag": "blood-safe-oss-primitive-loop",
@@ -121,7 +121,7 @@
       "upstream_repo": "inventree/InvenTree + crater-invoice-inc/crater",
       "upstream_spec_dir": "evolution-loop/targets/03-erp-inventory-invoice/upstream",
       "oracle": "Upstream stock movement, purchase/sales order, and invoice/payment API contracts",
-      "status": "in_progress",
+      "status": "completed",
       "slices": [
         {
           "id": "S3-01",
@@ -161,7 +161,7 @@
         {
           "id": "S3-06",
           "title": "Invoice document export (Storage) & payment/tax webhook (Secret + Network + Flow)",
-          "status": "pending",
+          "status": "passed",
           "gaps": ["GAP-006", "GAP-007"],
           "acceptance": "Full ERP conformance suite and cross-capability security tests pass 100%."
         }

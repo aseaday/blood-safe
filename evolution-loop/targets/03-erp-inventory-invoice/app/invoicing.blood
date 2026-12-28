@@ -681,6 +681,105 @@ pub fn handle_list_audit() -> i32 needs { Http, Data } {
     0
 }
 
+fn build_export_doc_key(id: [u8], ilen: u64, mut out: [u8]) -> u64 {
+    let pos = append_lit(mut out, 0, b"invdoc_")
+    append_bytes(mut out, pos, id, ilen)
+}
+
+pub fn handle_export_invoice(
+    id: [u8],
+    ilen: u64,
+    body: [u8],
+    blen: u64,
+) -> i32 needs { Http, Data, Storage } {
+    let proj: [u8; 4096] = [0; 4096]
+    let plen = Data.declassify(b"tax_report", id[0..ilen], mut proj)
+    if plen < 2 {
+        let _ = Http.respond(404, b"{\"errors\":{\"invoice\":[\"not found\"]}}")
+        return 0
+    }
+    let plen_u: u64 = plen.to_u64()
+    if proj[plen_u - 1] != 125 {
+        return 1
+    }
+
+    let notes: [u8; 16384] = [0; 16384]
+    let nlen_i = json_get_field(body, blen, b"notes_blob", mut notes)
+    let nlen: u64 = if nlen_i > 0 { nlen_i.to_u64() } else { 0 }
+
+    let doc: [u8; 24576] = [0; 24576]
+    let pos: u64 = append_bytes(mut doc, 0, proj, plen_u - 1)
+    pos = append_lit(mut doc, pos, b",\"notes_blob\":\"")
+    pos = append_json_escaped(mut doc, pos, notes, nlen)
+    pos = append_lit(mut doc, pos, b"\"}")
+
+    let key: [u8; 128] = [0; 128]
+    let klen = build_export_doc_key(id, ilen, mut key)
+    let put_rc = Storage.put(key[0..klen], doc[0..pos])
+    if put_rc < 0 {
+        return 1
+    }
+
+    let out: [u8; 512] = [0; 512]
+    let op = append_lit(mut out, 0, b"{\"data\":{\"url\":\"/api/v1/invoices/")
+    op = append_json_escaped(mut out, op, id, ilen)
+    op = append_lit(mut out, op, b"/document\",\"bytes\":")
+    op = append_u64_dec(mut out, op, pos)
+    op = append_lit(mut out, op, b"}}")
+    let _ = Http.respond(201, out[0..op])
+    0
+}
+
+pub fn handle_get_invoice_document(id: [u8], ilen: u64) -> i32 needs { Http, Storage } {
+    let key: [u8; 128] = [0; 128]
+    let klen = build_export_doc_key(id, ilen, mut key)
+    let raw: [u8; 24576] = [0; 24576]
+    let rlen = Storage.get(key[0..klen], mut raw)
+    if rlen < 2 {
+        let _ = Http.respond(404, b"{\"errors\":{\"document\":[\"not found\"]}}")
+        return 0
+    }
+    let rlen_u: u64 = rlen.to_u64()
+    if raw[rlen_u - 1] != 125 {
+        return 1
+    }
+
+    let out: [u8; 25600] = [0; 25600]
+    let op = append_lit(mut out, 0, b"{\"data\":")
+    op = append_bytes(mut out, op, raw, rlen_u - 1)
+    op = append_lit(mut out, op, b",\"bytes\":")
+    op = append_u64_dec(mut out, op, rlen_u)
+    op = append_lit(mut out, op, b"}}")
+    let _ = Http.respond(200, out[0..op])
+    0
+}
+
+pub fn handle_notify_tax(id: [u8], ilen: u64) -> i32 needs { Http, Data, Network } {
+    let proj: [u8; 3072] = [0; 3072]
+    let plen = Data.declassify(b"tax_report", id[0..ilen], mut proj)
+    if plen < 2 {
+        let _ = Http.respond(404, b"{\"errors\":{\"invoice\":[\"not found\"]}}")
+        return 0
+    }
+    let plen_u: u64 = plen.to_u64()
+    if proj[plen_u - 1] != 125 {
+        return 1
+    }
+
+    let net_resp: [u8; 256] = [0; 256]
+    let nlen = Network.call(b"tax_webhook", proj[0..plen_u], mut net_resp)
+    if nlen < 0 {
+        return 1
+    }
+
+    let out: [u8; 4096] = [0; 4096]
+    let op = append_lit(mut out, 0, b"{\"data\":")
+    op = append_bytes(mut out, op, proj, plen_u - 1)
+    op = append_lit(mut out, op, b",\"webhook_dispatched\":true}}")
+    let _ = Http.respond(200, out[0..op])
+    0
+}
+
 test "erp invoicing integer-cent tax math and route parsing" {
     assert compute_tax_cents(10000, 1000) == 1000
     assert compute_tax_cents(5000, 500) == 250
@@ -695,6 +794,22 @@ test "erp invoicing integer-cent tax math and route parsing" {
     let n2 = extract_path_param(b"/api/v1/invoices/inv_2/void", 27, b"/api/v1/invoices/", b"/void", mut id)
     assert n2 == 5
     assert eq_prefix(id, n2, b"inv_2")
+
+    let n3 = extract_path_param(b"/api/v1/invoices/inv_3/export", 29, b"/api/v1/invoices/", b"/export", mut id)
+    assert n3 == 5
+    assert eq_prefix(id, n3, b"inv_3")
+
+    let n4 = extract_path_param(b"/api/v1/invoices/inv_3/document", 31, b"/api/v1/invoices/", b"/document", mut id)
+    assert n4 == 5
+    assert eq_prefix(id, n4, b"inv_3")
+
+    let n5 = extract_path_param(b"/api/v1/invoices/inv_3/notify-tax", 33, b"/api/v1/invoices/", b"/notify-tax", mut id)
+    assert n5 == 5
+    assert eq_prefix(id, n5, b"inv_3")
+
+    let key: [u8; 64] = [0; 64]
+    let klen = build_export_doc_key(b"inv_3", 5, mut key)
+    assert eq_prefix(key, klen.to_i32(), b"invdoc_inv_3")
 
     let doc: [u8; 1024] = [0; 1024]
     let dlen = build_invoice_doc(

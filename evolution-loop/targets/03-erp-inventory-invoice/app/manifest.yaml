@@ -90,6 +90,18 @@ capabilities:
         path: "/api/v1/audit"
         auth: required
         required_roles: [accountant, admin]
+      - method: POST
+        path: "/api/v1/invoices/{id}/export"
+        auth: required
+        required_roles: [accountant, admin]
+      - method: GET
+        path: "/api/v1/invoices/{id}/document"
+        auth: required
+        required_roles: [accountant, admin]
+      - method: POST
+        path: "/api/v1/invoices/{id}/notify-tax"
+        auth: required
+        required_roles: [accountant, admin]
     max_request_bytes: 32768
     max_response_bytes: 32768
   data:
@@ -142,6 +154,32 @@ capabilities:
         operations: [get, insert, query]
         allowed_roles: [accountant, admin]
         filter_fields: [invoice_id, event]
+      - name: tax_reports
+        operations: [get, query]
+        allowed_roles: [accountant, admin]
+        readable_fields: [id, invoice_number, customer_name, subtotal_cents, tax_cents, total_cents, due_amount_cents, status, paid_status, published_at]
+    declassifications:
+      - name: tax_report
+        from_collection: invoices
+        to_collection: tax_reports
+        allowed_fields: [id, invoice_number, customer_name, subtotal_cents, tax_cents, total_cents, due_amount_cents, status, paid_status, published_at]
+        required_roles: [accountant, admin]
+  storage:
+    operations: [read, write]
+    isolation: tenant
+    max_bytes: 262144
+    max_object_bytes: 32768
+    write_roles: [accountant, admin]
+  network:
+    max_calls: 2
+    operations:
+      - name: tax_webhook
+        recipient: { kind: service, name: tax_authority }
+        destination: "https://tax.internal/v1/reports"
+        operation: submit_tax_report
+        purpose: statutory_tax_reporting
+        max_response_bytes: 256
+        allow_sources: [public, { declassified: tax_report }]
   identity:
     read: [subject, roles]
   clock:
@@ -154,6 +192,6 @@ capabilities:
     isolation: tenant
   compute:
     memory_pages: 128
-    fuel: 10000000
+    fuel: 20000000
     host_calls: 128
     timeout_ms: 5000
