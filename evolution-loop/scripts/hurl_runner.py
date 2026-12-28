@@ -322,9 +322,11 @@ def check_assert(doc: Any, expr: str, predicate: str, vars_map: dict) -> Tuple[b
     raise ValueError(f"unsupported predicate: {pred!r}")
 
 
-def run_file(path: str, host: str, uid: str) -> int:
+def run_file(path: str, host: str, uid: str, extra_vars: Optional[dict] = None) -> int:
     steps = parse_hurl(path)
     vars_map: dict = {"host": host.rstrip("/"), "uid": uid}
+    if extra_vars:
+        vars_map.update(extra_vars)
 
     for idx, step in enumerate(steps, 1):
         url = interpolate(step.url, vars_map)
@@ -401,11 +403,24 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Run upstream Hurl test files.")
     parser.add_argument("--host", required=True, help="Base URL, e.g. http://127.0.0.1:12345")
     parser.add_argument("--uid", default="1001", help="Unique test run suffix for {{uid}}")
+    parser.add_argument(
+        "--var",
+        action="append",
+        default=[],
+        help="Additional Hurl variable in key=value form (repeatable)",
+    )
     parser.add_argument("files", nargs="+", help="Path(s) to .hurl test files")
     args = parser.parse_args()
 
+    extra_vars = {}
+    for item in args.var:
+        if "=" not in item:
+            raise ValueError(f"invalid --var {item!r}, expected key=value")
+        k, v = item.split("=", 1)
+        extra_vars[k] = v
+
     for path in args.files:
-        rc = run_file(path, args.host, args.uid)
+        rc = run_file(path, args.host, args.uid, extra_vars)
         if rc != 0:
             return rc
     return 0

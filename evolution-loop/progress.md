@@ -158,3 +158,24 @@
   - 上游未修改 RealWorld Hurl 全套（SQLite 持久化）：**13/13 套件、157/157 请求 100% PASS**（`auth`, `errors_auth`, `profiles`, `errors_profiles`, `articles`, `errors_articles`, `pagination`, `feed`, `tags`, `comments`, `errors_comments`, `favorites`, `errors_authorization`）。
 - **未运行项与限制**：本轮未改动内核源码，未在 QEMU 重跑 Hermit 镜像矩阵。
 - **下一轮（Iteration 9）最小任务**：正式启动 **Target 2（`02-ghost-cms-core` — `TryGhost/Ghost`）** 的 `S2-01` — 从 GitHub 拉取 `TryGhost/Ghost` 上游 Content API / Admin API 规范与测试契约至 `evolution-loop/targets/02-ghost-cms-core/upstream/`，梳理字段级 RBAC（Draft vs Published）、受控信息流降级（`GAP-006`）、大对象媒体存储（`GAP-007`）与发布 Webhook 契约并冻结黑盒验收用例。
+
+## Iteration 9 — 完成 `S2-01`：拉取 `TryGhost/Ghost` 上游 API 规范、冻结 4 套黑盒契约测试并登记 `GAP-009`（2026-12-28）
+
+- **目标**：锁定 Target 2（`TryGhost/Ghost`）真实上游 Content/Admin API 规范快照，围绕 Ghost 核心安全场景（Admin vs Public RBAC、草稿到发布受控降级、>4 KiB 大对象媒体存储、发布 Webhook 信息流门禁）冻结黑盒 Hurl 契约套件，并精确识别驱动 Aegis 原语演进的新缺口。
+- **核心改动**：
+  - **上游规范快照**：通过 `gh api` 从 `TryGhost/Ghost`（固定 SHA `9d08eef4b21182f9b7fbfd75eb98a2151222dacc`）拉取 10 份核心上游规范文件至 `evolution-loop/targets/02-ghost-cms-core/upstream/`（`UPSTREAM_SHA`、`routes/{admin,content}-routes.js`、`endpoints/{posts,posts-public,tags,tags-public,members,media,webhooks}.js`、`mappers/posts.js`）。
+  - **冻结黑盒契约套件与映射文档**：
+    - `evolution-loop/targets/02-ghost-cms-core/README.md`
+    - `evolution-loop/targets/02-ghost-cms-core/conformance/01_rbac_and_draft_isolation.hurl`（`S2-02`）
+    - `evolution-loop/targets/02-ghost-cms-core/conformance/02_declassify_publish.hurl`（`S2-03`）
+    - `evolution-loop/targets/02-ghost-cms-core/conformance/03_media_storage.hurl`（`S2-04`）
+    - `evolution-loop/targets/02-ghost-cms-core/conformance/04_publish_webhook.hurl`（`S2-05`）
+  - **测试运行器与原语缺口清单**：
+    - `evolution-loop/scripts/hurl_runner.py`：新增可重复 `--var key=value` 参数支持（向后兼容 Target 1 全部 13 套件），便于向 Ghost 契约注入多角色令牌与大对象载荷。
+    - `evolution-loop/gap-log.md`：新登记 **`GAP-009`**（HTTP 路由 `required_roles` 门禁 + Data 集合 `allowed_roles` 与宿主字段白名单投影 `readable_fields`），并基于 Ghost 上游代码细化 `GAP-006`（Declassification）与 `GAP-007`（>4 KiB 大对象 Storage）。
+- **受影响的信任边界与不变量**：本轮未修改可信底座 Rust 源码，保持 `I01–I07`、`F01–F04` 及 Target 1 全量 13/13 Hurl 契约零退化。
+- **验证命令与结果**：
+  - 4 份新冻结 Ghost `.hurl` 契约文件经 `hurl_runner.parse_hurl` 全部解析通过。
+  - `./evolution-loop/scripts/loop-check.sh`：**ALL CHECKS PASSED**（`cargo fmt`、`clippy -D warnings`、全量 `cargo test --locked`、Hermit fmt、`orders`/`compute`/`commerce` 回归 + Target 1 全量 13/13 Hurl 套件）。
+- **未运行项与限制**：Target 2 业务与新原语尚未实现（从下一轮起逐个攻克 `GAP-009` -> `GAP-006` -> `GAP-007`）。
+- **下一轮（Iteration 10）最小任务**：攻克 **`GAP-009` + `S2-02`** — 设计并落地 **ADR 0011（宿主强制 RBAC 门禁与 Data 字段级读投影）**：扩展 `capabilities.http.routes[].required_roles`（网关在启动 Wasm 前直接 `403 {"errors":{"role":["forbidden"]}}`）、`capabilities.data.collections[].allowed_roles` 与 `readable_fields`（宿主在将记录写入 Wasm 线性内存前强制剥离私密字段），补齐允许/拒绝/恶意 Wasm 替换三类宿主实测用例与 Hermit Builder 检查，并用纯 Blood 实现 Ghost Core `S2-02` 跑通 `01_rbac_and_draft_isolation.hurl`！
