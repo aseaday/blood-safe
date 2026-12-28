@@ -228,6 +228,94 @@ fn unique_conflict(existing_doc: &Value, candidate_doc: &Value, unique_fields: &
     false
 }
 
+/// Structured outcome for atomic multi-record `aegis_data_tx` batches (ADR 0014).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DataTxOutcome {
+    /// Entire transaction batch committed atomically; contains number of applied ops (`>= 1`).
+    Committed(usize),
+    /// An `update` or `delete` target did not exist; entire batch rolled back. Maps to `-1`.
+    NotFound,
+    /// Primary key or unique field conflicted; entire batch rolled back. Maps to `-2`.
+    UniqueConflict,
+    /// Caller lacks subject or does not own an `owner_scoped` record; rolled back. Maps to `-3`.
+    ForbiddenOwner,
+    /// `expected_version` or `if_match` precondition failed; entire batch rolled back. Maps to `-4`.
+    VersionConflict,
+}
+
+impl DataTxOutcome {
+    pub fn to_abi_code(self) -> Result<i32> {
+        match self {
+            Self::Committed(n) => {
+                i32::try_from(n).map_err(|_| anyhow::anyhow!("tx count overflow"))
+            }
+            Self::NotFound => Ok(-1),
+            Self::UniqueConflict => Ok(-2),
+            Self::ForbiddenOwner => Ok(-3),
+            Self::VersionConflict => Ok(-4),
+        }
+    }
+}
+
+/// Raw JSON transaction op deserialized from guest linear memory (strictly rejects unknown fields).
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RawDataTxOp {
+    Insert {
+        collection: String,
+        id: String,
+        doc: Value,
+    },
+    Update {
+        collection: String,
+        id: String,
+        #[serde(default)]
+        expected_version: u64,
+        #[serde(default)]
+        if_match: Option<serde_json::Map<String, Value>>,
+        doc: Value,
+    },
+    Delete {
+        collection: String,
+        id: String,
+    },
+}
+
+/// Pre-validated transaction op bound to its manifest `DataCollectionPolicy`.
+pub enum ValidatedTxOp<'a> {
+    Insert {
+        policy: &'a DataCollectionPolicy,
+        id: String,
+        doc: Value,
+    },
+    Update {
+        policy: &'a DataCollectionPolicy,
+        id: String,
+        expected_version: u64,
+        if_match: Vec<(String, Value)>,
+        doc: Value,
+    },
+    Delete {
+        policy: &'a DataCollectionPolicy,
+        id: String,
+    },
+}
+
+fn matches_if_match(existing_doc: &Value, if_match: &[(String, Value)]) -> bool {
+    if if_match.is_empty() {
+        return true;
+    }
+    let Some(obj) = existing_doc.as_object() else {
+        return false;
+    };
+    for (k, expected) in if_match {
+        if obj.get(k) != Some(expected) {
+            return false;
+        }
+    }
+    true
+}
+
 /// Trusted tenant-isolated declarative Data backend.
 pub trait DataBackend: Sync {
     fn get(&self, tenant: &str, collection: &str, id: &str) -> Result<Option<Vec<u8>>>;
@@ -267,6 +355,13 @@ pub trait DataBackend: Sync {
         limit: usize,
         offset: usize,
     ) -> Result<Vec<u8>>;
+
+    fn execute_tx(
+        &self,
+        tenant: &str,
+        ops: &[ValidatedTxOp<'_>],
+        caller_subject: Option<&str>,
+    ) -> Result<DataTxOutcome>;
 }
 
 #[derive(Clone, Debug)]
@@ -277,7 +372,7 @@ struct StoredRecord {
     doc: Value,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct MemoryDataState {
     next_seq: u64,
     /// Keyed by `(tenant, collection)` -> `id` -> `StoredRecord`.
@@ -463,6 +558,118 @@ impl DataBackend for MemoryDataBackend {
             .collect();
         Ok(serde_json::to_vec(&page)?)
     }
+
+    fn execute_tx(
+        &self,
+        tenant: &str,
+        ops: &[ValidatedTxOp<'_>],
+        caller_subject: Option<&str>,
+    ) -> Result<DataTxOutcome> {
+        self.access_count.fetch_add(1, Ordering::AcqRel);
+        let mut state = self.state.lock().unwrap();
+        let mut staged = state.clone();
+
+        for op in ops {
+            match op {
+                ValidatedTxOp::Insert { policy, id, doc } => {
+                    if policy.owner_scoped && caller_subject.is_none() {
+                        return Ok(DataTxOutcome::ForbiddenOwner);
+                    }
+                    staged.next_seq += 1;
+                    let seq = staged.next_seq;
+                    let records = staged
+                        .collections
+                        .entry((tenant.to_owned(), policy.name.clone()))
+                        .or_default();
+                    if records.contains_key(id.as_str()) {
+                        return Ok(DataTxOutcome::UniqueConflict);
+                    }
+                    if !policy.unique_fields.is_empty() {
+                        for existing in records.values() {
+                            if unique_conflict(&existing.doc, doc, &policy.unique_fields) {
+                                return Ok(DataTxOutcome::UniqueConflict);
+                            }
+                        }
+                    }
+                    records.insert(
+                        id.clone(),
+                        StoredRecord {
+                            owner: caller_subject.map(str::to_owned),
+                            version: 1,
+                            seq,
+                            doc: doc.clone(),
+                        },
+                    );
+                }
+                ValidatedTxOp::Update {
+                    policy,
+                    id,
+                    expected_version,
+                    if_match,
+                    doc,
+                } => {
+                    let Some(records) = staged
+                        .collections
+                        .get_mut(&(tenant.to_owned(), policy.name.clone()))
+                    else {
+                        return Ok(DataTxOutcome::NotFound);
+                    };
+                    let Some(existing) = records.get(id.as_str()) else {
+                        return Ok(DataTxOutcome::NotFound);
+                    };
+                    if policy.owner_scoped && existing.owner.as_deref() != caller_subject {
+                        return Ok(DataTxOutcome::ForbiddenOwner);
+                    }
+                    if *expected_version > 0 && existing.version != *expected_version {
+                        return Ok(DataTxOutcome::VersionConflict);
+                    }
+                    if !matches_if_match(&existing.doc, if_match) {
+                        return Ok(DataTxOutcome::VersionConflict);
+                    }
+                    let new_version = existing.version + 1;
+                    let preserved_owner = existing.owner.clone();
+                    let preserved_seq = existing.seq;
+                    if !policy.unique_fields.is_empty() {
+                        for (other_id, other_rec) in records.iter() {
+                            if other_id != id
+                                && unique_conflict(&other_rec.doc, doc, &policy.unique_fields)
+                            {
+                                return Ok(DataTxOutcome::UniqueConflict);
+                            }
+                        }
+                    }
+                    records.insert(
+                        id.clone(),
+                        StoredRecord {
+                            owner: preserved_owner,
+                            version: new_version,
+                            seq: preserved_seq,
+                            doc: doc.clone(),
+                        },
+                    );
+                }
+                ValidatedTxOp::Delete { policy, id } => {
+                    let Some(records) = staged
+                        .collections
+                        .get_mut(&(tenant.to_owned(), policy.name.clone()))
+                    else {
+                        return Ok(DataTxOutcome::NotFound);
+                    };
+                    let Some(existing) = records.get(id.as_str()) else {
+                        return Ok(DataTxOutcome::NotFound);
+                    };
+                    if policy.owner_scoped && existing.owner.as_deref() != caller_subject {
+                        return Ok(DataTxOutcome::ForbiddenOwner);
+                    }
+                    records.remove(id.as_str());
+                }
+            }
+        }
+
+        // Atomic commit: replace live state only after every op succeeded.
+        *state = staged;
+        Ok(DataTxOutcome::Committed(ops.len()))
+    }
 }
 
 /// Durable SQLite-backed declarative Data backend using strictly parameterized SQL.
@@ -496,7 +703,7 @@ impl SqliteDataBackend {
 
     fn connect(&self) -> Result<rusqlite::Connection> {
         let conn = rusqlite::Connection::open(&self.path)?;
-        conn.busy_timeout(std::time::Duration::from_millis(200))?;
+        conn.busy_timeout(std::time::Duration::from_millis(500))?;
         conn.execute_batch("PRAGMA trusted_schema = OFF; PRAGMA synchronous = FULL;")?;
         Ok(conn)
     }
@@ -531,7 +738,7 @@ impl DataBackend for SqliteDataBackend {
         }
         let _guard = self.lock.lock().unwrap();
         let mut conn = self.connect()?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
 
         let exists: i64 = tx.query_row(
             "SELECT COUNT(1) FROM aegis_data_records WHERE tenant = ?1 AND collection = ?2 AND id = ?3",
@@ -584,7 +791,7 @@ impl DataBackend for SqliteDataBackend {
     ) -> Result<DataWriteOutcome> {
         let _guard = self.lock.lock().unwrap();
         let mut conn = self.connect()?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
 
         let existing: Option<(Option<String>, i64)> = {
             let mut stmt = tx.prepare(
@@ -653,7 +860,7 @@ impl DataBackend for SqliteDataBackend {
     ) -> Result<DataDeleteOutcome> {
         let _guard = self.lock.lock().unwrap();
         let mut conn = self.connect()?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
 
         let existing: Option<Option<String>> = {
             let mut stmt = tx.prepare(
@@ -708,5 +915,155 @@ impl DataBackend for SqliteDataBackend {
         }
         let page: Vec<Value> = matched.into_iter().skip(offset).take(limit).collect();
         Ok(serde_json::to_vec(&page)?)
+    }
+
+    fn execute_tx(
+        &self,
+        tenant: &str,
+        ops: &[ValidatedTxOp<'_>],
+        caller_subject: Option<&str>,
+    ) -> Result<DataTxOutcome> {
+        let _guard = self.lock.lock().unwrap();
+        let mut conn = self.connect()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+
+        for op in ops {
+            match op {
+                ValidatedTxOp::Insert { policy, id, doc } => {
+                    if policy.owner_scoped && caller_subject.is_none() {
+                        return Ok(DataTxOutcome::ForbiddenOwner);
+                    }
+                    let exists: i64 = tx.query_row(
+                        "SELECT COUNT(1) FROM aegis_data_records WHERE tenant = ?1 AND collection = ?2 AND id = ?3",
+                        rusqlite::params![tenant, &policy.name, id],
+                        |r| r.get(0),
+                    )?;
+                    if exists > 0 {
+                        return Ok(DataTxOutcome::UniqueConflict);
+                    }
+                    if !policy.unique_fields.is_empty() {
+                        let mut stmt = tx.prepare(
+                            "SELECT doc FROM aegis_data_records WHERE tenant = ?1 AND collection = ?2",
+                        )?;
+                        let docs = stmt
+                            .query_map(rusqlite::params![tenant, &policy.name], |row| {
+                                row.get::<_, String>(0)
+                            })?;
+                        for existing_str in docs {
+                            let existing_val: Value = serde_json::from_str(&existing_str?)?;
+                            if unique_conflict(&existing_val, doc, &policy.unique_fields) {
+                                return Ok(DataTxOutcome::UniqueConflict);
+                            }
+                        }
+                    }
+                    let max_seq: i64 = tx.query_row(
+                        "SELECT COALESCE(MAX(seq), 0) FROM aegis_data_records",
+                        [],
+                        |r| r.get(0),
+                    )?;
+                    let next_seq = max_seq + 1;
+                    let doc_str = serde_json::to_string(doc)?;
+                    tx.execute(
+                        "INSERT INTO aegis_data_records (tenant, collection, id, owner, version, seq, doc)
+                         VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6)",
+                        rusqlite::params![tenant, &policy.name, id, caller_subject, next_seq, doc_str],
+                    )?;
+                }
+                ValidatedTxOp::Update {
+                    policy,
+                    id,
+                    expected_version,
+                    if_match,
+                    doc,
+                } => {
+                    let existing: Option<(Option<String>, i64, String)> = {
+                        let mut stmt = tx.prepare(
+                            "SELECT owner, version, doc FROM aegis_data_records
+                             WHERE tenant = ?1 AND collection = ?2 AND id = ?3",
+                        )?;
+                        let mut rows = stmt.query(rusqlite::params![tenant, &policy.name, id])?;
+                        if let Some(row) = rows.next()? {
+                            Some((row.get(0)?, row.get(1)?, row.get(2)?))
+                        } else {
+                            None
+                        }
+                    };
+                    let Some((stored_owner, stored_version, stored_doc_str)) = existing else {
+                        return Ok(DataTxOutcome::NotFound);
+                    };
+                    if policy.owner_scoped && stored_owner.as_deref() != caller_subject {
+                        return Ok(DataTxOutcome::ForbiddenOwner);
+                    }
+                    let stored_version_u64 = u64::try_from(stored_version)?;
+                    if *expected_version > 0 && stored_version_u64 != *expected_version {
+                        return Ok(DataTxOutcome::VersionConflict);
+                    }
+                    if !if_match.is_empty() {
+                        let stored_val: Value = serde_json::from_str(&stored_doc_str)?;
+                        if !matches_if_match(&stored_val, if_match) {
+                            return Ok(DataTxOutcome::VersionConflict);
+                        }
+                    }
+                    if !policy.unique_fields.is_empty() {
+                        let mut stmt = tx.prepare(
+                            "SELECT id, doc FROM aegis_data_records WHERE tenant = ?1 AND collection = ?2",
+                        )?;
+                        let rows = stmt
+                            .query_map(rusqlite::params![tenant, &policy.name], |row| {
+                                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                            })?;
+                        for entry in rows {
+                            let (other_id, other_str) = entry?;
+                            if other_id != *id {
+                                let other_val: Value = serde_json::from_str(&other_str)?;
+                                if unique_conflict(&other_val, doc, &policy.unique_fields) {
+                                    return Ok(DataTxOutcome::UniqueConflict);
+                                }
+                            }
+                        }
+                    }
+                    let new_version = stored_version_u64 + 1;
+                    let doc_str = serde_json::to_string(doc)?;
+                    tx.execute(
+                        "UPDATE aegis_data_records SET version = ?1, doc = ?2
+                         WHERE tenant = ?3 AND collection = ?4 AND id = ?5",
+                        rusqlite::params![
+                            i64::try_from(new_version)?,
+                            doc_str,
+                            tenant,
+                            &policy.name,
+                            id
+                        ],
+                    )?;
+                }
+                ValidatedTxOp::Delete { policy, id } => {
+                    let existing: Option<Option<String>> = {
+                        let mut stmt = tx.prepare(
+                            "SELECT owner FROM aegis_data_records
+                             WHERE tenant = ?1 AND collection = ?2 AND id = ?3",
+                        )?;
+                        let mut rows = stmt.query(rusqlite::params![tenant, &policy.name, id])?;
+                        if let Some(row) = rows.next()? {
+                            Some(row.get(0)?)
+                        } else {
+                            None
+                        }
+                    };
+                    let Some(stored_owner) = existing else {
+                        return Ok(DataTxOutcome::NotFound);
+                    };
+                    if policy.owner_scoped && stored_owner.as_deref() != caller_subject {
+                        return Ok(DataTxOutcome::ForbiddenOwner);
+                    }
+                    tx.execute(
+                        "DELETE FROM aegis_data_records WHERE tenant = ?1 AND collection = ?2 AND id = ?3",
+                        rusqlite::params![tenant, &policy.name, id],
+                    )?;
+                }
+            }
+        }
+
+        tx.commit()?;
+        Ok(DataTxOutcome::Committed(ops.len()))
     }
 }

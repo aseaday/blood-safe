@@ -37,16 +37,17 @@ pub mod storage;
 
 #[cfg(all(feature = "data", not(target_os = "hermit")))]
 pub use data::{
-    DataBackend, DataDeleteOutcome, DataWriteOutcome, MemoryDataBackend, SqliteDataBackend,
+    DataBackend, DataDeleteOutcome, DataTxOutcome, DataWriteOutcome, MemoryDataBackend,
+    SqliteDataBackend,
 };
 pub use grant::{Grant, Order, OrderStore};
 #[cfg(feature = "http")]
 pub use http::{HttpRequest, HttpResponse, HttpRunStats};
 pub use policy::{
     DataCollectionPolicy, DataDeclassificationPolicy, DataOp, FlowSourceSpec, HttpMethod,
-    HttpRouteAuth, HttpRoutePolicy, MAX_DATA_QUERY_LIMIT, MAX_DATA_RECORD_BYTES, MAX_HTTP_IO_BYTES,
-    MAX_IO_BYTES, MAX_STORAGE_OBJECT_BYTES, Manifest, NetworkOperationPolicy, RecipientSpec,
-    TokenIssuerPolicy,
+    HttpRouteAuth, HttpRoutePolicy, MAX_DATA_QUERY_LIMIT, MAX_DATA_RECORD_BYTES, MAX_DATA_TX_OPS,
+    MAX_HTTP_IO_BYTES, MAX_IO_BYTES, MAX_STORAGE_OBJECT_BYTES, Manifest, NetworkOperationPolicy,
+    RecipientSpec, TokenIssuerPolicy,
 };
 pub use runtime::RunMetrics;
 
@@ -114,6 +115,11 @@ impl HostOps for GrantHost<'_> {
     #[cfg(all(feature = "data", not(target_os = "hermit")))]
     fn data_declassify(&mut self, rule: &str, id: &str) -> Result<Option<Vec<u8>>> {
         self.0.data_declassify(rule, id)
+    }
+
+    #[cfg(all(feature = "data", not(target_os = "hermit")))]
+    fn data_tx(&mut self, ops_json: &[u8]) -> Result<i32> {
+        self.0.data_tx(ops_json)?.to_abi_code()
     }
 
     #[cfg(feature = "secrets")]
@@ -229,6 +235,11 @@ impl HostOps for HttpGrantHost<'_> {
     #[cfg(all(feature = "data", not(target_os = "hermit")))]
     fn data_declassify(&mut self, rule: &str, id: &str) -> Result<Option<Vec<u8>>> {
         self.grant.data_declassify(rule, id)
+    }
+
+    #[cfg(all(feature = "data", not(target_os = "hermit")))]
+    fn data_tx(&mut self, ops_json: &[u8]) -> Result<i32> {
+        self.grant.data_tx(ops_json)?.to_abi_code()
     }
 
     #[cfg(feature = "secrets")]

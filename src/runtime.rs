@@ -51,6 +51,10 @@ pub(crate) trait HostOps {
     fn data_declassify(&mut self, _rule: &str, _id: &str) -> Result<Option<Vec<u8>>> {
         anyhow::bail!("data declassify unavailable")
     }
+    #[cfg(all(feature = "data", not(target_os = "hermit")))]
+    fn data_tx(&mut self, _ops_json: &[u8]) -> Result<i32> {
+        anyhow::bail!("data tx unavailable")
+    }
     #[cfg(feature = "secrets")]
     fn secret_mac(&mut self, op: &str, msg: &[u8]) -> Result<[u8; MAC_BYTES]>;
     #[cfg(feature = "secrets")]
@@ -427,6 +431,20 @@ fn instantiate<H: HostOps>(
                         ),
                         None => Ok(0_i32),
                     }
+                },
+            )?;
+        }
+        if policy.uses_data_tx() {
+            linker.func_wrap(
+                crate::abi::HOST,
+                crate::abi::DATA_TX,
+                move |mut caller: wasmi::Caller<'_, Session<H>>, ops_ptr: i32, ops_len: i32| {
+                    let ops_json = read_guest_bytes_bounded(&caller, ops_ptr, ops_len, max_rec)?;
+                    caller
+                        .data_mut()
+                        .host
+                        .data_tx(&ops_json)
+                        .map_err(|e| wasmi::Error::new(e.to_string()))
                 },
             )?;
         }

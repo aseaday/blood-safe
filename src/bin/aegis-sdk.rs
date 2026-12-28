@@ -88,6 +88,11 @@ fn generate(policy: &Manifest, out: &Path, allow_existing: bool) -> Result<()> {
                 "    fn declassify(rule: [u8], id: [u8], mut out: [u8]) -> i32 = \"{}\";",
                 spec.name
             )),
+            #[cfg(all(feature = "data", not(target_os = "hermit")))]
+            abi::DATA_TX => data_fns.push(format!(
+                "    fn tx(ops: [u8]) -> i32 = \"{}\";",
+                spec.name
+            )),
             #[cfg(feature = "secrets")]
             abi::SECRET_MAC => secret_fns.push(format!(
                 "    fn mac(op: [u8], msg: [u8], mut out: [u8]) -> i32 = \"{}\";",

@@ -30,6 +30,8 @@ pub const DATA_DELETE: &str = "aegis_data_delete";
 pub const DATA_QUERY: &str = "aegis_data_query";
 #[cfg(all(feature = "data", not(target_os = "hermit")))]
 pub const DATA_DECLASSIFY: &str = "aegis_data_declassify";
+#[cfg(all(feature = "data", not(target_os = "hermit")))]
+pub const DATA_TX: &str = "aegis_data_tx";
 #[cfg(feature = "secrets")]
 pub const SECRET_MAC: &str = "aegis_secret_mac";
 #[cfg(feature = "secrets")]
@@ -164,6 +166,14 @@ pub fn import_specs(policy: &Manifest) -> Vec<ImportSpec> {
                 name: DATA_DECLASSIFY,
                 signature: "(i32,i32,i32,i32,i32,i32)->i32",
                 permission: "data.declassify",
+                needs_memory: true,
+            });
+        }
+        if policy.uses_data_tx() {
+            specs.push(ImportSpec {
+                name: DATA_TX,
+                signature: "(i32,i32)->i32",
+                permission: "data.tx",
                 needs_memory: true,
             });
         }
@@ -349,6 +359,10 @@ fn matches_import_signature(name: &str, ty: &ExternType) -> bool {
                     ValType::I32,
                 ]
                 && func.results() == [ValType::I32]
+        }
+        #[cfg(all(feature = "data", not(target_os = "hermit")))]
+        DATA_TX => {
+            func.params() == [ValType::I32, ValType::I32] && func.results() == [ValType::I32]
         }
         #[cfg(feature = "secrets")]
         SECRET_MAC => {

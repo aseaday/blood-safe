@@ -775,4 +775,134 @@ impl<'a> Grant<'a> {
         self.time_left()?;
         Ok(Some(projected_bytes))
     }
+
+    /// Execute a bounded declarative multi-record atomic transaction (ADR 0014 / GAP-008).
+    ///
+    /// All collection permissions, `allowed_roles`, append-only constraints, record IDs, sizes,
+    /// and `if_match` anti-oracle rules are validated BEFORE touching the backend (0 backend hits
+    /// on any policy violation). Any runtime conflict rolls back the entire batch atomically.
+    #[cfg(all(feature = "data", not(target_os = "hermit")))]
+    pub fn data_tx(&self, ops_json: &[u8]) -> Result<crate::data::DataTxOutcome> {
+        use crate::data::{RawDataTxOp, ValidatedTxOp};
+        use crate::policy::DataOp;
+
+        self.time_left()?;
+        ensure!(self.policy.uses_data_tx(), "data.tx denied");
+        ensure!(
+            ops_json.len() <= self.policy.data_max_record_bytes(),
+            "data.tx payload exceeds max_record_bytes"
+        );
+        let raw_ops: Vec<RawDataTxOp> = serde_json::from_slice(ops_json)?;
+        ensure!(
+            !raw_ops.is_empty() && raw_ops.len() <= self.policy.data_max_tx_ops(),
+            "invalid data.tx operation count"
+        );
+
+        let max_rec = self.policy.data_max_record_bytes();
+        let mut validated = Vec::with_capacity(raw_ops.len());
+        for raw in raw_ops {
+            match raw {
+                RawDataTxOp::Insert {
+                    collection,
+                    id,
+                    doc,
+                } => {
+                    let col_policy = self
+                        .policy
+                        .data_collection(&collection)
+                        .ok_or_else(|| anyhow::anyhow!("data collection denied"))?;
+                    ensure!(col_policy.allows(DataOp::Insert), "data.insert denied");
+                    ensure!(
+                        col_policy.allows_subject(self.subject.as_ref()),
+                        "data collection role denied"
+                    );
+                    validate_record_id(&id)?;
+                    ensure!(doc.is_object(), "record payload must be a JSON object");
+                    let serialized = serde_json::to_vec(&doc)?;
+                    ensure!(
+                        serialized.len() <= max_rec,
+                        "record exceeds max_record_bytes"
+                    );
+                    validated.push(ValidatedTxOp::Insert {
+                        policy: col_policy,
+                        id,
+                        doc,
+                    });
+                }
+                RawDataTxOp::Update {
+                    collection,
+                    id,
+                    expected_version,
+                    if_match,
+                    doc,
+                } => {
+                    let col_policy = self
+                        .policy
+                        .data_collection(&collection)
+                        .ok_or_else(|| anyhow::anyhow!("data collection denied"))?;
+                    ensure!(col_policy.allows(DataOp::Update), "data.update denied");
+                    ensure!(
+                        col_policy.allows_subject(self.subject.as_ref()),
+                        "data collection role denied"
+                    );
+                    validate_record_id(&id)?;
+                    ensure!(doc.is_object(), "record payload must be a JSON object");
+                    let serialized = serde_json::to_vec(&doc)?;
+                    ensure!(
+                        serialized.len() <= max_rec,
+                        "record exceeds max_record_bytes"
+                    );
+                    let mut match_pairs = Vec::new();
+                    if let Some(map) = if_match {
+                        ensure!(map.len() <= 8, "too many if_match preconditions");
+                        for (k, v) in map {
+                            if !col_policy.readable_fields.is_empty() {
+                                ensure!(
+                                    col_policy.readable_fields.contains(&k),
+                                    "if_match field not allowed by readable_fields"
+                                );
+                            }
+                            match_pairs.push((k, v));
+                        }
+                    }
+                    validated.push(ValidatedTxOp::Update {
+                        policy: col_policy,
+                        id,
+                        expected_version,
+                        if_match: match_pairs,
+                        doc,
+                    });
+                }
+                RawDataTxOp::Delete { collection, id } => {
+                    let col_policy = self
+                        .policy
+                        .data_collection(&collection)
+                        .ok_or_else(|| anyhow::anyhow!("data collection denied"))?;
+                    ensure!(col_policy.allows(DataOp::Delete), "data.delete denied");
+                    ensure!(
+                        col_policy.allows_subject(self.subject.as_ref()),
+                        "data collection role denied"
+                    );
+                    validate_record_id(&id)?;
+                    validated.push(ValidatedTxOp::Delete {
+                        policy: col_policy,
+                        id,
+                    });
+                }
+            }
+        }
+
+        let backend = self
+            .data
+            .ok_or_else(|| anyhow::anyhow!("data backend unavailable"))?;
+        self.reserve_host_call()?;
+        self.record_source(FlowSource::TenantData {
+            tenant: self.tenant.to_owned(),
+            resource: "data:tx".into(),
+        });
+        let caller = self.subject.as_ref().map(|s| s.subject_id());
+        let outcome = backend.execute_tx(self.tenant, &validated, caller)?;
+        self.time_left()?;
+        Ok(outcome)
+    }
 }

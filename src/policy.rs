@@ -18,6 +18,8 @@ pub const MAX_DATA_RECORD_BYTES: usize = 65536;
 pub const MAX_DATA_QUERY_LIMIT: usize = 100;
 /// Maximum number of declared collections in one deployment manifest.
 pub const MAX_DATA_COLLECTIONS: usize = 64;
+/// Maximum number of operations in one atomic `aegis_data_tx` batch (ADR 0014).
+pub const MAX_DATA_TX_OPS: usize = 32;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -99,6 +101,10 @@ struct RawDataDeclassification {
     required_roles: Vec<String>,
 }
 
+fn default_data_tx_ops() -> usize {
+    16
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawData {
@@ -106,6 +112,10 @@ struct RawData {
     collections: Vec<RawDataCollection>,
     #[serde(default)]
     declassifications: Vec<RawDataDeclassification>,
+    #[serde(default)]
+    transactions: bool,
+    #[serde(default = "default_data_tx_ops")]
+    max_tx_ops: usize,
     #[serde(default = "default_data_record_bytes")]
     max_record_bytes: usize,
     #[serde(default = "default_data_query_limit")]
@@ -171,6 +181,8 @@ impl DataCollectionPolicy {
 pub(crate) struct DataPolicy {
     pub(crate) collections: Vec<DataCollectionPolicy>,
     pub(crate) declassifications: Vec<DataDeclassificationPolicy>,
+    pub(crate) transactions: bool,
+    pub(crate) max_tx_ops: usize,
     pub(crate) max_record_bytes: usize,
     pub(crate) max_query_limit: usize,
 }
@@ -705,6 +717,12 @@ impl Manifest {
     pub fn data_declassification(&self, name: &str) -> Option<&DataDeclassificationPolicy> {
         self.data.declassifications.iter().find(|d| d.name == name)
     }
+    pub fn uses_data_tx(&self) -> bool {
+        self.data.transactions
+    }
+    pub fn data_max_tx_ops(&self) -> usize {
+        self.data.max_tx_ops
+    }
     pub fn data_max_record_bytes(&self) -> usize {
         self.data.max_record_bytes
     }
@@ -1026,6 +1044,12 @@ impl Manifest {
                     required_roles,
                 });
             }
+            ensure!(
+                (1..=MAX_DATA_TX_OPS).contains(&raw.max_tx_ops),
+                "invalid data max_tx_ops"
+            );
+            data.transactions = raw.transactions;
+            data.max_tx_ops = raw.max_tx_ops;
             data.max_record_bytes = raw.max_record_bytes;
             data.max_query_limit = raw.max_query_limit;
         }

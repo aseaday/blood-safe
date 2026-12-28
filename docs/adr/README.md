@@ -17,5 +17,6 @@
 | [0011](0011-host-rbac-and-field-projection.md) | 宿主强制 RBAC 门禁与 Data 字段级读投影 | 已采纳（HTTP 路由与 Data 集合角色门禁、宿主字段白名单投影落地，Hermit 显式拒绝） |
 | [0012](0012-controlled-declassification-primitive.md) | 宿主受控信息流降级原语（Declassification） | 已采纳（声明式字段白名单投影发布与 M1 Network 降级标签联动落地，Hermit 显式拒绝） |
 | [0013](0013-large-storage-and-write-rbac.md) | 大对象受控 Storage（>4 KiB）与宿主写/删角色门禁 | 已采纳（支持单对象最高 64 KiB、`write_roles` 角色门禁与 HTTP 网关持久化接入，Hermit 显式拒绝扩展项） |
+| [0014](0014-declarative-atomic-data-transactions.md) | 声明式有界多记录原子事务原语（`aegis_data_tx`） | 已采纳（支持跨集合有界批次原子提交/回滚与 CAS/`if_match` 防超卖，Hermit 显式拒绝） |
 
 新记录至少包含问题、状态、约束、已比较的选择、决定、负面影响、证据与重审条件。使用连续编号与描述性文件名。若涉及新增权限，写明默认行为和迁移影响。

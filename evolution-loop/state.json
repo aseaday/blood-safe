@@ -2,7 +2,7 @@
   "version": 1,
   "branch": "iter/oss-driven-primitives",
   "status": "running",
-  "iteration": 14,
+  "iteration": 15,
   "consecutive_failures": 0,
   "active_target": "03-erp-inventory-invoice",
   "trigger_tag": "blood-safe-oss-primitive-loop",
@@ -133,7 +133,7 @@
         {
           "id": "S3-02",
           "title": "Multi-record atomic Data transactions + optimistic locking",
-          "status": "pending",
+          "status": "passed",
           "gaps": ["GAP-008"],
           "acceptance": "Concurrent stock allocations cannot oversell; failed multi-step writes roll back atomically."
         },

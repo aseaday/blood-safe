@@ -289,6 +289,27 @@
 - **未运行项与限制**：Target 3 业务与 `GAP-008` 原语尚未实现（下一轮起攻克 `GAP-008` / `S3-02`）。
 - **下一轮（Iteration 15）最小任务**：攻克 **`GAP-008` + `S3-02`（ADR 0014：声明式有界多记录原子事务原语 `aegis_data_tx`）** — 在 `src/policy.rs`、`src/data.rs`（`MemoryDataBackend` 与 `SqliteDataBackend` 单事务原子执行/全量回滚）、`src/grant.rs`、`src/abi.rs`、`src/runtime.rs`、`src/lib.rs`、`src/bin/aegis-sdk.rs`、`src/bin/aegis-builder.rs`（Hermit 显式拒绝）及 `docs/` 完整落地 `aegis_data_tx`，并在 `tests/data_transactions.rs` 补齐允许路径（跨集合原子写入）、拒绝路径（CAS 冲突/唯一冲突/超批大小整批回滚 0 残留）、并发多线程库存扣减不超卖验证，以及**恶意 Wasm 替换路径**（试图在事务内篡改只追加 `stock_ledger`/`financial_audit` 或跨角色写受限集合 → 整批拒绝 0 写入）。
 
+## Iteration 15 — 攻克 `GAP-008` + 完成 `S3-02`：声明式有界多记录原子事务原语 `aegis_data_tx`（ADR 0014）（2026-12-28）
+
+- **目标**：攻克原语缺口清单中最后一项开放缺口 `GAP-008` 并完成 Target 3 切片 `S3-02`，在零任意 SQL、零跨 Wasm 持锁的前提下落地多记录/多集合原子事务批次原语 `aegis_data_tx`，同时在内存与 SQLite 双后端验证并发不超卖、原子回滚与防恶意 Wasm 篡改只追加账本。
+- **核心改动**：
+  - **决策与契约文档**：新增 `docs/adr/0014-declarative-atomic-data-transactions.md`，同步更新 `docs/adr/README.md`、`docs/05-manifest-spec.md`、`docs/08-wasm-runtime.md`。
+  - **Aegis 原语演进（策略 / 后端 / 授权 / ABI / 运行时 / SDK / Builder）**：
+    - `src/policy.rs` & `src/lib.rs`：新增 `MAX_DATA_TX_OPS = 32`、`capabilities.data.transactions`（默认 `false`）与 `max_tx_ops`（1–32，默认 16），新增 `Manifest::{uses_data_tx, data_max_tx_ops}` 并导出 `DataTxOutcome` / `MAX_DATA_TX_OPS`。
+    - `src/data.rs`：新增 `DataTxOutcome`、`RawDataTxOp`（`#[serde(deny_unknown_fields)]` 支持 `insert` / `update(expected_version, if_match)` / `delete`）、`ValidatedTxOp` 与 `DataBackend::execute_tx`；`MemoryDataBackend` 基于单锁克隆快照实现 100% 原子提交/回滚，`SqliteDataBackend` 基于单次 `TransactionBehavior::Immediate` 全参数化 SQL 事务实现原子提交/自动回滚（并同步将单记录写升级为 `Immediate`）。
+    - `src/grant.rs`：新增 `Grant::data_tx(ops_json)` — 进入后端前对全批每一项执行集合存在性、`DataOp` 权限（保护只追加账本）、`allowed_roles`、record ID、JSON 对象大小与 `if_match` ⊆ `readable_fields` 反侧信道校验（拒绝时 0 后端访问），扣减预算并单调附加 M1 `FlowSource::TenantData { resource: "data:tx" }`。
+    - `src/abi.rs`、`src/runtime.rs`、`src/bin/aegis-sdk.rs`、`src/bin/aegis-builder.rs`：新增可选导入 `env.aegis_data_tx((i32,i32)->i32)` 与 SDK 生成 `Data.tx(ops: [u8]) -> i32`；Hermit Builder 补齐显式拒绝 `data.transactions: true` 的单测。
+  - **安全与并发测试（允许 + 拒绝 + 并发防超卖 + 恶意 Wasm 替换，宿主侧观测）**：
+    - `tests/data_transactions.rs`（4 项测试）：覆盖清单边界与未授权/错签名导入拒绝、内存+SQLite 双后端跨集合原子转移与失败全量回滚（0 残留）、**10 线程并发扣减 50 件库存（每次 20 件）在内存与 SQLite 双后端均精确提交 2 次、剩余 10 件、0 超卖、账本精确 2 条**，以及恶意 Wasm 在事务内删除/修改只追加 `stock_ledger`、跨角色写 `invoices`、`if_match` 探测隐藏字段（全部 0 后端命中）和 `data_tx` 后试图经 `public_ping` 外发（M1 阻断 0 出网）。
+- **受影响的信任边界与不变量**：
+  - 全量保持 `I01–I07` 与 `F01–F04`，至此 **`GAP-001` 至 `GAP-009` 全部 9 项原语缺口均已解决**；ABI v1/v2/v3 向后兼容，Hermit Builder 继续显式拒绝 `capabilities.data`。
+- **验证命令与结果**：
+  - `aegis-sdk generate` 实测生成 `fn tx(ops: [u8]) -> i32 = "aegis_data_tx";` 与 `"aegis_data_tx"` 符号。
+  - `cargo fmt && ./evolution-loop/scripts/loop-check.sh && cargo check --locked --no-default-features --lib && cargo fmt --manifest-path platform/hermit/Cargo.toml --check`：**ALL CHECKS PASSED**（含 `tests/data_transactions.rs` 4/4、`aegis-builder` 4/4、`tests/declassification.rs` 6/6、`tests/large_storage.rs` 4/4、`tests/rbac_projection.rs` 4/4、全量 Rust 测试、`orders`/`compute`/`commerce`、Target 1 13/13 Hurl、Target 2 4/4 Hurl 全部通过）。
+- **未运行项与限制**：未在 QEMU 重跑 Hermit 镜像矩阵（Hermit Builder 已对 `capabilities.data` 显式拒绝）。
+- **下一轮（Iteration 16）最小任务**：攻克 Target 3 **`S3-03`（InvenTree 库存零件、库位、原子加减/转移/盘点与不可篡改流水账本）** — 创建 `evolution-loop/targets/03-erp-inventory-invoice/app/`（`manifest.yaml` 声明 ERP 全套角色、只追加 `stock_ledger`/`financial_audit` 与 `transactions: true`，由 `aegis-sdk generate` 生成 `aegis.blood`/`package.blood`）及 `examples/erp_gateway.rs` + `run-conformance.sh`，用纯 Blood 实现 `S3-03` 全部库存路由并通过 `01_inventory_stock_ledger.hurl`（11 步）！
+
+
 
 
 

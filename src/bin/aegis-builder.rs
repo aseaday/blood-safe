@@ -373,6 +373,27 @@ capabilities:
                 .to_string()
                 .contains("storage write_roles")
         );
+        let data_tx_yaml = r#"
+application: erptx
+capabilities:
+  data:
+    isolation: tenant
+    transactions: true
+    max_tx_ops: 8
+    collections:
+      - name: stock
+        operations: [get, insert, update]
+  compute:
+    memory_pages: 64
+    fuel: 100000
+    host_calls: 10
+"#;
+        assert!(
+            select(data_tx_yaml, pure_v1)
+                .unwrap_err()
+                .to_string()
+                .contains("declarative data primitive is not yet supported on Hermit")
+        );
     }
 
     #[test]
