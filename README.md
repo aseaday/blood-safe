@@ -1,130 +1,65 @@
 # Aegis (`blood-safe`)
 
-> **面向持续演化的 Blood 业务代码的能力安全运行时、开发 SDK 与 Hermit Library OS 实验平台**
+> **把业务代码关进“带门卫的小黑屋”：随便让 AI 或业务团队天天改逻辑，也别想串租户、偷密钥或悄悄往外发数据。**
 
-[架构手册](docs/README.md) · [开发交接](AGENTS.md) · [安全不变量](docs/03-security-invariants.md) · [研发路线图](docs/15-roadmap.md) · [架构决策（ADR）](docs/adr/README.md)
+[完整架构文档](docs/README.md) · [开发交接](AGENTS.md) · [安全不变量](docs/03-security-invariants.md) · [设计决策记录（ADR）](docs/adr/README.md)
 
 ---
 
-## 这是什么？
+## 一句话讲清它在解决什么问题
 
-当业务代码由人类或 AI 持续快速改写时，如何确保**即使业务模块本身完全不可信**，它也绝不会越权访问其他租户的数据、泄露密钥、耗尽资源，或把敏感信息悄悄发往外部？
+平时写后端业务，往往把“业务逻辑”和“数据库连接、密钥、发 HTTP、写磁盘”混在同一个进程里。如果业务代码频繁改动（特别是交给 AI 自动改写时），只要一处写偏，就可能出大事：
+- 忘了加 `WHERE tenant = ?`，**A 客户看到了 B 客户的订单**；
+- 业务代码把密钥或敏感数据打进了日志，或者偷偷发给了外部接口；
+- 一个死循环或内存泄漏把整个服务拖垮。
 
-**Aegis** 将业务代码（使用 [Blood](https://github.com/anomalyco/blood) 编写）编译为独立的 `wasm32` 模块，通过 [Wasmi](https://github.com/wasmi-labs/wasmi) 在可信 Rust 宿主中受控运行，并支持原生进程与 **Hermit ARM64 独立内核镜像（Library OS）** 两种执行形态：
+**Aegis 的思路很简单：把“业务代码”和“危险操作”彻底拆开。**
 
 ```text
-  Blood 业务代码（不可信，持续演化）
-        │  aegis-sdk 生成类型安全绑定 + 静态 ABI 校验
-        ▼
-  wasm32 模块（无 WASI、无裸路径、无任意 Socket）
-        │  ABI v1（标量）/ ABI v2（≤ 4 KiB 有界线性内存缓冲）
-        ▼
-  Aegis 可信核心（Rust）
-   ├─ Manifest 策略解析 & Grant 租户/预算/撤销/会话时代绑定
-   ├─ 请求级信息流控制（M1：读前染污、跨模块替换保留标签）
-   ├─ 可信原语：Data / Secret / Network / Storage / Delegation / Migration
-   └─ 形式化验证：Verus 机器检查证明（11 verified, 0 errors）+ 9,330 状态差分验证
-        │
-        ├──▶ 原生平台：隔离工作进程、Unix 套接字服务、可插拔后端（自带内存 & SQLite 示例）
-        └──▶ Hermit Library OS：按清单裁剪组件，打包为可验证的 ARM64 独立 ELF 镜像
+  ┌───────────────────────────────────────────────────────────┐
+  │  小黑屋（WebAssembly 沙箱）                                │
+  │  业务代码用 Blood 写，没有文件权限、没有网络、拿不到密钥      │
+  └───────────────────────────┬───────────────────────────────┘
+                              │ 只留几个受控小窗口（清单里批准才开）
+                              ▼
+  ┌───────────────────────────────────────────────────────────┐
+  │  门卫（Aegis 可信宿主，Rust 编写）                         │
+  │  1. 你是谁（租户）由我定，屋里代码传不了 tenant 参数         │
+  │  2. 能调哪些窗口、最多调几次、跑多久、占多少内存，看 YAML 清单│
+  │  3. 屋里刚查过敏感数据，我暗中贴标签，不准再从普通窗口往外发  │
+  │  4. 算签名我替你算，原始密钥绝不递进屋里                    │
+  └───────────────────────────┬───────────────────────────────┘
+                              ▼
+      真正的数据/存储/网络（原生进程，或直接打包成极简 Hermit 系统镜像）
 ```
 
 ---
 
-## 5 分钟快速上手
+## 它能帮我防住什么？
 
-### 1. 只跑原生 Rust 核心与测试（零外部工具链依赖）
-
-无需安装 Blood、QEMU 或 Verus，克隆仓库即可直接运行全部 **49 项** 单元与集成测试：
-
-```sh
-cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
-```
-
-> 仅需测试无 Unix 套接字环境的核心逻辑时，可运行：
-> `cargo test --locked --lib --bins --test runtime --test sdk --test flow --test primitives --test formal_model`
-
-### 2. 编译并运行 Blood 业务样例
-
-需要 [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25)（解压至 `target/toolchain/`）、`wasm-ld`（脚本会自动查找 Rust 自带版本）与支持 `wasm32` 的 C 编译器（可选安装 `python3 -m pip install --target target/toolchain/cc ziglang==0.14.1`）。
-
-```sh
-# 1）ABI v1 订单查询端到端冒烟测试
-./scripts/smoke.sh
-target/debug/aegis examples/orders.yaml target/orders.wasm alpha 42
-# stdout: 1250（alpha 的订单 42）
-
-# 2）纯计算最小权限样例
-./scripts/blood-build.sh compute
-
-# 3）ABI v2 多文件 Blood 样例（同时使用 Data / Secret / Network / Storage）
-./scripts/blood-build.sh commerce
-target/debug/aegis-sdk check examples/commerce.yaml target/commerce.wasm
-```
-
-负例校验（用无订单权限的 `compute.yaml` 去检查需要读订单的模块，返回非零退出码并在 `stderr` 输出结构化 JSON 错误 `denied_import`）：
-
-```sh
-target/debug/aegis-sdk check examples/compute.yaml target/orders.wasm
-```
-
-### 3. 运行原生隔离服务与持久审计演示
-
-需要 `sqlite3` 与 Unix 套接字支持：
-
-```sh
-./scripts/service-smoke.sh
-```
-
-脚本会在 `target/` 下初始化临时数据库，把当前系统 UID 绑定到租户 `alpha`，开启工作进程平台隔离（`isolate: true`），执行两次查询并核对 SQLite 审计记录（审计写入失败时拒绝交付结果）。
-
-### 4. 构建并在 QEMU 启动 Hermit ARM64 独立镜像
-
-需要 `qemu-system-aarch64`、Python 3 和 `nightly-2026-12-26`：
-
-```sh
-rustup toolchain install nightly-2026-12-26 --profile minimal --component rust-src,llvm-tools
-
-# 首次运行自动拉取固定提交的 Hermit 内核与 v0.5.8 引导器（SHA-256 校验），
-# 构建 6 种组件矩阵并交错启动 11 轮基准测试：
-./scripts/hermit.sh
-
-# 单独打包并启动 Blood 多文件 ABI v2 镜像（orders + secrets + network + storage）：
-./scripts/blood-build.sh commerce
-target/debug/aegis-builder examples/commerce.yaml target/commerce.wasm target/hermit/commerce
-python3 scripts/hermit-boot.py commerce
-```
-
-### 5. 运行独立 Verus 形式化机器证明
-
-普通 `cargo build` 不依赖 Verus。运行独立验证脚本（自动校验 SHA-256 并执行证明）：
-
-```sh
-./scripts/verify-verus.sh
-# verification results:: 11 verified, 0 errors
-```
+- **串不了租户**：业务代码里压根没有“租户 ID”这个参数。谁登录、查谁的数据，全由门卫在外面锁死。
+- **防不住单点，防得住“读了再偷发”**：就算清单同时允许“查订单”和“调外部接口”，只要业务刚读过订单（哪怕查不到返回 `-1`），门卫就会给这次请求暗中贴上标记——想再调普通外部接口把数据带出去？门卫直接拦死（实际发出 **0 次**）。哪怕把数据先存进存储、下次换一份新代码读出来再发，标记也会跟着继承，照样拦住。
+- **密钥绝不进业务代码**：需要做签名/校验？业务把原文递出来，门卫在外面用对应租户的密钥算好 32 字节 HMAC 递回去。代码、报错、日志里永远不会出现原始密钥。
+- **不会拖垮机器**：内存上限、指令步数（fuel）、表大小、宿主调用次数、超时时间全在 YAML 清单里卡死。
+- **核心规则有数学证明兜底**：除了 49 项自动化测试，授权扣费、撤销和防泄漏的核心逻辑还通过了 **Verus 形式化机器证明**（`11 verified, 0 errors`）。
 
 ---
 
-## 开发者能用到哪些原语？
+## 写业务的人只需要关心什么？
 
-### 业务开发者（Blood 侧）
+业务作者用 [Blood](https://github.com/anomalyco/blood) 写代码。运维/部署方给一份 YAML 清单，运行工具就会自动生成业务能用的接口声明（`aegis.blood`）——**清单里没批的功能，连函数声明都不会生成，编也编不过，跑也跑不了。**
 
-部署方编写 YAML 清单，[`aegis-sdk`](src/bin/aegis-sdk.rs) 为 Blood 业务包生成 `package.blood` 与 `aegis.blood`。业务代码**全程无需 `std.Unsafe`**，且只能调用清单显式授权的 `extern service`：
+目前业务代码能通过“小窗口”用到 4 组能力（全程类型安全，不用写裸指针或 `Unsafe`）：
 
-| 类别 | Blood 接口（自动生成在 `aegis.blood`） | 语义 |
+| 你想干嘛 | Blood 里怎么调 | 门卫在外面怎么管 |
 | --- | --- | --- |
-| **唯一入口** | `@export("query") pub fn query(arg: i32) -> i64 needs { ... }` | 接收 `i32` 入参，返回 `i64` |
-| **Data** | `Data.cents(id: i32) -> i64` | 查当前租户订单金额（分）；未命中或跨租户返回 `-1` |
-| **Secret** | `Secret.mac(op: [u8], msg: [u8], mut out: [u8]) -> i32` | 按白名单操作名计算 32 字节 HMAC-SHA256，原始密钥永不可见 |
-| **Network** | `Network.call(op: [u8], req: [u8], mut out: [u8]) -> i32` | 按清单预定义目录名发受控请求，经信息流与预算检查后写回响应 |
-| **Storage** | `Storage.get(key: [u8], mut out: [u8]) -> i32` | 读同租户逻辑对象（自动继承持久来源标签）；不存在返回 `-1` |
-| **Storage** | `Storage.put(key: [u8], val: [u8]) -> i32` | 原子配额写入/覆盖逻辑对象并持久化当前来源标签，返回版本号 |
-| **Storage** | `Storage.delete(key: [u8]) -> i32` | 删除同租户逻辑对象并释放配额，返回 `1` 或 `0` |
+| **写业务入口** | `@export("query") pub fn query(arg: i32) -> i64` | 宿主调用的唯一入口 |
+| **查订单金额** | `Data.cents(id)` | 自动按当前租户过滤，查不到或查别人家一律返回 `-1` |
+| **用密钥算签名** | `Secret.mac(b"sign_receipt", msg, mut out)` | 只能调清单批准的操作名，在外面算好 HMAC-SHA256 写回 `out` |
+| **调外部接口** | `Network.call(b"order_sync", req, mut out)` | 不能自己填 URL！只能叫清单里起好的名字，并强制过防泄漏检查 |
+| **存/读/删业务对象** | `Storage.put(key, val)` / `Storage.get(key, mut out)` / `Storage.delete(key)` | 租户隔离、禁止 `../` 路径、扣减配额，且自动记住并继承数据敏感标签 |
 
-示例（摘自多文件包 [`examples/commerce/lib.blood`](examples/commerce/lib.blood)）：
+一段真实的多文件 Blood 业务代码长这样（完整样例见 [`examples/commerce/`](examples/commerce/lib.blood)）：
 
 ```blood
 @export("query")
@@ -140,95 +75,120 @@ pub fn query(mode: i32) -> i64 needs { Data, Secret, Network, Storage } {
 }
 ```
 
-> **业务代码刻意接触不到**：租户 ID、`Grant`/委托句柄、信息流污点标签、原始密钥、SQL/磁盘路径、URL/Socket、WASI、系统时钟和环境变量。
-
-### 宿主集成开发者（Rust 侧）
-
-核心运行时通过 Trait 与具体存储/网络/密钥系统**完全解耦**，不绑定 SQLite——你可以无缝接入自己的 PostgreSQL、MySQL、Redis、S3 或 KMS：
-
-- 数据查询：[`OrderStore`](src/grant.rs)
-- 租户对象存储：[`StorageBackend`](src/storage.rs)（内置内存版 `MemoryStorageBackend` 与原生可选单机持久版 `SqliteStorageBackend`）
-- 密钥托管：[`SecretBackend`](src/secret.rs)（内置合成密钥 `MemorySecretBackend`）
-- 受控外发：[`NetworkBackend`](src/network.rs)（内置内存传输替身 `MemoryNetworkBackend`）
-- 单调会话时代：[`SessionVerifier`](src/identity.rs) / `SessionRegistry`
-- 高级可信能力：[`FlowContext`](src/flow.rs)（请求级信息流与可信降级）、[`DelegatedGrant`](src/delegation.rs)（F04 权限缩窄与预算守恒）、[`migrate_tenant`](src/migration.rs)（带标签保留与回滚的租户状态迁移）、[`ReleaseStore`](src/release.rs)（SHA-256 防篡改发布记录与原子回滚）、[`Grant::run_with_stats`](src/lib.rs)（本地 fuel/内存/调用诊断）。
+> **担心被绑死到某种数据库？完全不会。**
+> 核心运行时只认 Rust 接口（`OrderStore`、`StorageBackend`、`SecretBackend`、`NetworkBackend`、`SessionVerifier`）。仓库里自带内存版和 SQLite 版只是为了零外部服务也能跑通演示；正式接入时，换成你自己的 PostgreSQL、MySQL、Redis、S3 或 KMS，业务代码一行都不用改。
 
 ---
 
-## 常用工具与命令速查
+## 动手试试（按需选跑）
 
-| 命令 | 用途 |
-| --- | --- |
-| `aegis-sdk generate <manifest> <new-dir>` | 为新 Blood 应用生成 `package.blood`、`aegis.blood`、`imports.txt`、`contract.json` |
-| `aegis-sdk sync <manifest> <existing-dir>` | 策略变更后安全同步生成绑定，**不触碰手写业务 `.blood` 文件** |
-| `aegis-sdk check <manifest> <module.wasm>` | 静态校验 ABI v1/v2 导入、签名与内存导出（不执行 Wasm），输出 JSON 诊断 |
-| `./scripts/blood-build.sh <example>` | 构建示例（`orders` / `compute` / `commerce`） |
-| `./scripts/blood-build.sh <manifest> <pkg-dir> [out.wasm]` | 构建任意单文件或多文件 Blood 应用包并校验 |
-| `aegis <manifest> <wasm> <tenant> <id>` | 原生 CLI 单次受控执行（stdout 结果，stderr JSON 审计） |
-| `aegis serve <manifest> <wasm> <db> <sock>` / `aegis query <sock> <id>` | 本地 Unix 套接字服务（对端 UID 鉴权 + SQLite 持久审计） |
-| `aegis-builder <manifest> <wasm> <out-dir>` | 按清单白名单映射 Cargo 特性，打包 Hermit ARM64 ELF 与 `release.json` |
-| `python3 scripts/hermit-boot.py [variant \| --benchmark 11]` | QEMU 启动校验单个镜像或运行 6×11 矩阵基准 |
-| `python3 benchmarks/evolution_bench.py` | 运行 M6 A/B/C/D 对照基准并汇总代码量与指标 |
-| `./scripts/verify-verus.sh` | 运行独立 Verus 形式化机器证明 |
+### 第一步：跑一遍全部核心测试（只要有 Rust，30 秒搞定）
 
----
+不用装 Blood、QEMU 或 Verus，直接验证全部 **49 项** 测试：
 
-## Hermit ARM64 裁剪与实测基准
+```sh
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+```
 
-[构建器](src/bin/aegis-builder.rs)根据清单中的能力与可选 `kernel` 开关（`allocation_stats`、`tcp_loopback`、`virtio_fs`）固定映射 Cargo 特性。**内核开关绝不向 Blood 开放新的宿主导入。**
+> 如果你的环境不能建本地 Unix 套接字，可以跳过服务测试：
+> `cargo test --locked --lib --bins --test runtime --test sdk --test flow --test primitives --test formal_model`
 
-最新实测（Linux x86_64，QEMU 8.2.2 TCG，Blood 0.0.25，Hermit `78b970a`，每种 11 轮，原始数据见 [hermit-abi-v2-linux-x86_64.json](benchmarks/hermit-abi-v2-linux-x86_64.json)；历史 macOS arm64 基线见 [hermit-sdk-v1.json](benchmarks/hermit-sdk-v1.json) 与 [hermit-arm64.json](benchmarks/hermit-arm64.json)）：
+### 第二步：编译并运行 Blood 业务示例
 
-| 清单 | ELF 字节 | `.text` 字节 | 进入应用中位数（ms） | TCP / 回环 / Virtio-FS / 内存文件系统符号数 |
-| --- | ---: | ---: | ---: | --- |
-| [compute](examples/compute.yaml) | 3,496,824 | 1,699,980 | 18.862 | 0 / 0 / 0 / 69 |
-| [orders](examples/orders.yaml) | 3,548,448 | 1,723,788 | 18.530 | 0 / 0 / 0 / 69 |
-| [orders-stats](examples/orders-stats.yaml) | 3,579,840 | 1,740,760 | 21.658 | 0 / 0 / 0 / 69 |
-| [orders-tcp](examples/orders-tcp.yaml) | 3,744,696 | 1,828,308 | 22.680 | 17 / 4 / 0 / 69 |
-| [orders-fs](examples/orders-fs.yaml) | 3,729,088 | 1,815,984 | 22.392 | 0 / 0 / 94 / 69 |
-| [orders-both](examples/orders-both.yaml) | 3,904,648 | 1,906,016 | 27.414 | 16 / 3 / 88 / 69 |
-| [commerce](examples/commerce.yaml) | 3,640,696 | 1,776,556 | 17.973 | 0 / 0 / 0 / 69 |
+先准备 [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25)（解压到 `target/toolchain/`），以及支持 `wasm32` 的 C 编译器（如 `python3 -m pip install --target target/toolchain/cc ziglang==0.14.1`）：
 
-> **裁剪与计时说明**：关闭 TCP 与 Virtio-FS 会彻底移除对应协议栈与驱动符号；固定版本 Hermit 仍保留 69 个基础内存文件系统符号。时间戳取自串口 `Jumping into application`，排除 QEMU 进程启动与早期未计时阶段，不同宿主与 QEMU 版本的毫秒数值不可直接跨机对比。
+```sh
+# 1）跑通“查订单”端到端演示（stdout 输出金额，stderr 输出 JSON 审计日志）
+./scripts/smoke.sh
+target/debug/aegis examples/orders.yaml target/orders.wasm alpha 42
+# -> 1250
 
----
+# 2）编译“纯计算”和“多文件全能力 commerce”两个 Blood 包
+./scripts/blood-build.sh compute
+./scripts/blood-build.sh commerce
 
-## 目录导航
+# 3）试试越权拦截：拿“纯计算清单”去校验“要读订单的模块”，会报错并给出 denied_import
+target/debug/aegis-sdk check examples/compute.yaml target/orders.wasm
+```
 
-```text
-├── src/
-│   ├── policy.rs          # YAML 清单解析（严格 deny_unknown_fields）
-│   ├── abi.rs             # ABI v1 / v2 共享静态校验（导入、签名、线性内存导出）
-│   ├── grant.rs           # 请求级授权、预算、超时、撤销与会话校验
-│   ├── runtime.rs         # Wasmi 执行器、资源限制、有界内存读写与诊断
-│   ├── flow.rs            # 请求级保守信息流控制、可信降级器与内存传输替身
-│   ├── secret.rs          # Secret 原语（合成密钥 HMAC-SHA256、撤销清零、脱敏审计）
-│   ├── network.rs         # Network 原语（受控操作目录、内存传输替身、IFC 门禁）
-│   ├── storage.rs         # Storage 原语（内存 & SQLite 持久后端、原子配额与标签继承）
-│   ├── identity.rs        # 单调会话映射时代校验
-│   ├── delegation.rs      # F04 权限缩窄、原子预算切分与祖先撤销传播
-│   ├── migration.rs       # 租户状态迁移器（标签保留、断点续传与失败回滚）
-│   ├── release.rs         # release.json SHA-256 防篡改发布记录与不可变指针切换
-│   ├── model.rs           # 授权核心纯参考状态机（用于有界穷举与差分测试）
-│   ├── parity.rs          # 原生与 Hermit 共享多原语受控场景
-│   ├── worker.rs / main.rs / service.rs / isolation.rs  # 原生隔离工作进程与本地服务
-│   └── bin/               # aegis-sdk 与 aegis-builder 命令行工具
-├── platform/hermit/       # Hermit ARM64 Library OS 独立镜像入口
-├── examples/              # Blood 示例包（compute、orders、多文件 ABI v2 commerce）与清单
-├── verification/verus/    # 独立 Verus 机器检查形式化证明目标
-├── tests/                 # 49 项单元、集成、流控、原语、委托、差分与演化测试
-├── benchmarks/            # Hermit 原始基准记录与 M6 演化基准脚本
-├── scripts/               # 构建、冒烟、Hermit 启动与 Verus 验证脚本
-└── docs/                  # 完整架构手册（00–15）与 ADR（0001–0007）
+如果清单改了，想更新业务包里的生成文件又不覆盖手写业务代码，跑这一条：
+
+```sh
+target/debug/aegis-sdk sync examples/orders.yaml path/to/your/blood-pkg
+```
+
+### 第三步：体验带进程隔离与持久审计的本地服务
+
+需要 `sqlite3` 与 Unix 套接字：
+
+```sh
+./scripts/service-smoke.sh
+```
+
+它会自动建库、把你当前的操作系统用户绑定到 `alpha` 租户、开启工作进程隔离，跑两次查询并打印 SQLite 审计表（审计写不进去，结果绝不返回）。
+
+### 第四步（进阶）：打包成独立极简操作系统镜像（Hermit + QEMU）
+
+Aegis 还能把你的 Blood 模块和极简 Rust 内核（Hermit）直接打包成一个单独的 ARM64 镜像文件，连 Linux 都不需要，直接跑在虚拟机里。而且**清单里不需要的内核组件（比如 TCP 协议栈、Virtio-FS）根本不会编进镜像**。
+
+```sh
+rustup toolchain install nightly-2026-12-26 --profile minimal --component rust-src,llvm-tools
+
+# 构建并跑完 6 种内核组合 × 11 轮启动基准：
+./scripts/hermit.sh
+
+# 单独打包并启动 Blood 多文件全能力镜像（Data + Secret + Network + Storage）：
+./scripts/blood-build.sh commerce
+target/debug/aegis-builder examples/commerce.yaml target/commerce.wasm target/hermit/commerce
+python3 scripts/hermit-boot.py commerce
+```
+
+### 第五步（进阶）：跑一遍 Verus 数学证明
+
+验证核心授权、扣费、撤销、防泄漏和权限委托规则的机器检查证明（独立于普通编译）：
+
+```sh
+./scripts/verify-verus.sh
+# verification results:: 11 verified, 0 errors
 ```
 
 ---
 
-## 当前边界与尚未交付项
+## Hermit 镜像大小与启动实测参考
 
-本项目当前定位为**已完成端到端验证的安全架构与研究基线**，而非直接开箱上线的生产系统：
+以下是在 Linux x86_64（QEMU 8.2.2 TCG、Blood 0.0.25、Hermit `78b970a`）上每种镜像启动 11 轮的中位数实测（原始数据：[hermit-abi-v2-linux-x86_64.json](benchmarks/hermit-abi-v2-linux-x86_64.json)；早期 macOS arm64 基线见 [hermit-sdk-v1.json](benchmarks/hermit-sdk-v1.json) 和 [hermit-arm64.json](benchmarks/hermit-arm64.json)）：
 
-- **后端范围**：Secret 目前为合成密钥实现、Network 为内存传输替身、`database` 仍为单表订单只读样例；对接真实 KMS、真实受控 HTTP/TLS 外联（含 SSRF/重定向防护）和通用多表数据库需按业务威胁模型实现对应后端 Trait。
-- **Hermit 形态**：当前镜像执行内置受控场景后关机，尚未提供常驻线上请求协议、外部身份服务与远程防篡改审计。
-- **形式化与演化研究**：Verus 证明覆盖单线程抽象授权/流控/委托核心，尚未涵盖多线程原子线性化点与 Wasmi/内核/编译器实现；M6 基准框架与快照已就绪，真实大模型多轮长期演化 token 统计需另行采集。
-- **生产治理**：外部认证（OIDC/mTLS）、策略审批流、非对称制品签名验签与侧信道防护不在当前原型承诺范围内。
+| 镜像变体 | 镜像总大小（字节） | 代码段 `.text` | 进入应用中位数（ms） | TCP / 回环 / Virtio-FS / 内存FS 符号数 |
+| --- | ---: | ---: | ---: | --- |
+| [compute](examples/compute.yaml)（纯计算） | 3,496,824 | 1,699,980 | 18.862 | 0 / 0 / 0 / 69 |
+| [orders](examples/orders.yaml)（只查订单） | 3,548,448 | 1,723,788 | 18.530 | 0 / 0 / 0 / 69 |
+| [orders-stats](examples/orders-stats.yaml)（+分配统计） | 3,579,840 | 1,740,760 | 21.658 | 0 / 0 / 0 / 69 |
+| [orders-tcp](examples/orders-tcp.yaml)（+TCP 协议栈） | 3,744,696 | 1,828,308 | 22.680 | 17 / 4 / 0 / 69 |
+| [orders-fs](examples/orders-fs.yaml)（+Virtio-FS） | 3,729,088 | 1,815,984 | 22.392 | 0 / 0 / 94 / 69 |
+| [orders-both](examples/orders-both.yaml)（+TCP & FS） | 3,904,648 | 1,906,016 | 27.414 | 16 / 3 / 88 / 69 |
+| [commerce](examples/commerce.yaml)（全能力 Blood） | 3,640,696 | 1,776,556 | 17.973 | 0 / 0 / 0 / 69 |
+
+> **说明**：即使勾选了 `tcp_loopback` 或 `virtio_fs` 内核开关，也**绝不会**给 Blood 业务代码多开放任何网络或文件接口；不同电脑和 QEMU 版本的启动毫秒数不能直接横向比较。
+
+---
+
+## 仓库目录速览
+
+- **`src/`**：可信核心实现——策略解析（`policy.rs`）、接口检查（`abi.rs`）、授权与预算（`grant.rs`）、沙箱执行（`runtime.rs`）、防泄漏信息流（`flow.rs`）、四类原语与高级能力（`secret.rs` / `network.rs` / `storage.rs` / `identity.rs` / `delegation.rs` / `migration.rs` / `release.rs` / `model.rs`）、原生隔离服务（`main.rs` / `worker.rs` / `service.rs`）以及工具链（`src/bin/aegis-sdk.rs`、`src/bin/aegis-builder.rs`）。
+- **`examples/`**：开箱可跑的 Blood 示例（`compute`、`orders`、多文件全能力 `commerce`）与 YAML 清单。
+- **`platform/hermit/`**：Hermit ARM64 独立内核镜像入口。
+- **`verification/verus/`**：独立的 Verus 机器证明源码。
+- **`tests/` & `benchmarks/` & `scripts/`**：49 项安全与功能回归测试、基准数据与构建脚本。
+- **`docs/`**：完整的 16 篇架构与安全设计手册，以及 7 篇架构决策记录（ADR）。
+
+---
+
+## 说在前面：目前还没做的部分
+
+Aegis 目前是**跑通全链路的安全架构与研究基线**，还不是拿来直接上生产的成品：
+
+- **外部系统对接**：目前密钥用的是合成密钥、网络用的是内存替身、`database` 还是订单单表只读样例；要接真实 KMS、真实受控外网（含防 SSRF 与重定向检查）或通用多表数据库，需要按自己的基础设施实现对应后端 Trait。
+- **Hermit 线上服务**：目前镜像启动跑完内置验证就关机，还没做常驻监听请求的线上协议与远程审计出口。
+- **生产配套与后续研究**：外部统一登录（OIDC/mTLS）、策略双人审批、非对称代码签名、侧信道防护、多线程并发线性化 Verus 证明，以及真实大模型多轮改写的长期实验数据，均留待后续阶段。
