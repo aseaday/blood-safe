@@ -70,6 +70,26 @@ capabilities:
         path: "/api/order/po/{id}/receive"
         auth: required
         required_roles: [clerk, approver, admin]
+      - method: POST
+        path: "/api/v1/invoices"
+        auth: required
+        required_roles: [accountant, admin]
+      - method: POST
+        path: "/api/v1/invoices/{id}/send"
+        auth: required
+        required_roles: [accountant, admin]
+      - method: POST
+        path: "/api/v1/invoices/{id}/void"
+        auth: required
+        required_roles: [accountant, admin]
+      - method: POST
+        path: "/api/v1/payments"
+        auth: required
+        required_roles: [accountant, admin]
+      - method: GET
+        path: "/api/v1/audit"
+        auth: required
+        required_roles: [accountant, admin]
     max_request_bytes: 32768
     max_response_bytes: 32768
   data:
@@ -109,6 +129,19 @@ capabilities:
         operations: [get, insert, query]
         allowed_roles: [approver, admin]
         filter_fields: [order_type, order_id]
+      - name: invoices
+        operations: [get, insert, update, query]
+        allowed_roles: [accountant, admin]
+        unique_fields: [invoice_number]
+        filter_fields: [status, paid_status]
+      - name: payments
+        operations: [get, insert, query]
+        allowed_roles: [accountant, admin]
+        filter_fields: [invoice_id]
+      - name: financial_audit
+        operations: [get, insert, query]
+        allowed_roles: [accountant, admin]
+        filter_fields: [invoice_id, event]
   identity:
     read: [subject, roles]
   clock:

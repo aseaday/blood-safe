@@ -1,0 +1,730 @@
+namespace erp_core
+
+pub fn compute_tax_cents(subtotal_cents: i64, tax_rate_bps: i64) -> i64 {
+    (subtotal_cents * tax_rate_bps) / 10000
+}
+
+pub fn build_invoice_doc(
+    mut dst: [u8],
+    id: [u8],
+    ilen: u64,
+    inv_num: [u8],
+    nlen: u64,
+    customer: [u8],
+    clen: u64,
+    subtotal_cents: i64,
+    tax_rate_bps: i64,
+    tax_cents: i64,
+    total_cents: i64,
+    due_amount_cents: i64,
+    status: [u8],
+    st_len: u64,
+    paid_status: [u8],
+    ps_len: u64,
+    bank_ref: [u8],
+    br_len: u64,
+    created_by: [u8],
+    cb_len: u64,
+    created_at: [u8],
+    ca_len: u64,
+) -> u64 {
+    let pos: u64 = append_lit(mut dst, 0, b"{\"id\":\"")
+    pos = append_json_escaped(mut dst, pos, id, ilen)
+    pos = append_lit(mut dst, pos, b"\",\"invoice_number\":\"")
+    pos = append_json_escaped(mut dst, pos, inv_num, nlen)
+    pos = append_lit(mut dst, pos, b"\",\"customer_name\":\"")
+    pos = append_json_escaped(mut dst, pos, customer, clen)
+    pos = append_lit(mut dst, pos, b"\",\"subtotal_cents\":")
+    pos = append_i64_dec(mut dst, pos, subtotal_cents)
+    pos = append_lit(mut dst, pos, b",\"tax_rate_bps\":")
+    pos = append_i64_dec(mut dst, pos, tax_rate_bps)
+    pos = append_lit(mut dst, pos, b",\"tax_cents\":")
+    pos = append_i64_dec(mut dst, pos, tax_cents)
+    pos = append_lit(mut dst, pos, b",\"total_cents\":")
+    pos = append_i64_dec(mut dst, pos, total_cents)
+    pos = append_lit(mut dst, pos, b",\"due_amount_cents\":")
+    pos = append_i64_dec(mut dst, pos, due_amount_cents)
+    pos = append_lit(mut dst, pos, b",\"status\":\"")
+    pos = append_json_escaped(mut dst, pos, status, st_len)
+    pos = append_lit(mut dst, pos, b"\",\"paid_status\":\"")
+    pos = append_json_escaped(mut dst, pos, paid_status, ps_len)
+    pos = append_lit(mut dst, pos, b"\",\"internal_bank_ref\":\"")
+    pos = append_json_escaped(mut dst, pos, bank_ref, br_len)
+    pos = append_lit(mut dst, pos, b"\",\"created_by\":\"")
+    pos = append_json_escaped(mut dst, pos, created_by, cb_len)
+    pos = append_lit(mut dst, pos, b"\",\"created_at\":\"")
+    pos = append_json_escaped(mut dst, pos, created_at, ca_len)
+    append_lit(mut dst, pos, b"\"}")
+}
+
+fn build_payment_doc(
+    mut dst: [u8],
+    pid: [u8],
+    pilen: u64,
+    inv_id: [u8],
+    iilen: u64,
+    amount_cents: i64,
+    actor: [u8],
+    alen: u64,
+    ts: [u8],
+    ts_len: u64,
+) -> u64 {
+    let pos: u64 = append_lit(mut dst, 0, b"{\"id\":\"")
+    pos = append_json_escaped(mut dst, pos, pid, pilen)
+    pos = append_lit(mut dst, pos, b"\",\"invoice_id\":\"")
+    pos = append_json_escaped(mut dst, pos, inv_id, iilen)
+    pos = append_lit(mut dst, pos, b"\",\"amount_cents\":")
+    pos = append_i64_dec(mut dst, pos, amount_cents)
+    pos = append_lit(mut dst, pos, b",\"recorded_by\":\"")
+    pos = append_json_escaped(mut dst, pos, actor, alen)
+    pos = append_lit(mut dst, pos, b"\",\"created_at\":\"")
+    pos = append_bytes(mut dst, pos, ts, ts_len)
+    append_lit(mut dst, pos, b"\"}")
+}
+
+fn build_audit_doc(
+    mut dst: [u8],
+    aid: [u8],
+    ailen: u64,
+    event: [u8],
+    inv_id: [u8],
+    iilen: u64,
+    amount_cents: i64,
+    actor: [u8],
+    alen: u64,
+    ts: [u8],
+    ts_len: u64,
+) -> u64 {
+    let pos: u64 = append_lit(mut dst, 0, b"{\"id\":\"")
+    pos = append_json_escaped(mut dst, pos, aid, ailen)
+    pos = append_lit(mut dst, pos, b"\",\"event\":\"")
+    pos = append_lit(mut dst, pos, event)
+    pos = append_lit(mut dst, pos, b"\",\"invoice_id\":\"")
+    pos = append_json_escaped(mut dst, pos, inv_id, iilen)
+    pos = append_lit(mut dst, pos, b"\",\"amount_cents\":")
+    pos = append_i64_dec(mut dst, pos, amount_cents)
+    pos = append_lit(mut dst, pos, b",\"actor\":\"")
+    pos = append_json_escaped(mut dst, pos, actor, alen)
+    pos = append_lit(mut dst, pos, b"\",\"created_at\":\"")
+    pos = append_bytes(mut dst, pos, ts, ts_len)
+    append_lit(mut dst, pos, b"\"}")
+}
+
+pub fn handle_create_invoice(body: [u8], blen: u64) -> i32 needs { Http, Data, Identity, Clock } {
+    let inv_num: [u8; 96] = [0; 96]
+    let nlen = json_get_field(body, blen, b"invoice_number", mut inv_num)
+    let customer: [u8; 128] = [0; 128]
+    let clen = json_get_field(body, blen, b"customer_name", mut customer)
+    let sub_arr: [i64; 1] = [0; 1]
+    let bps_arr: [i64; 1] = [0; 1]
+    let has_sub = json_get_i64(body, blen, b"subtotal_cents", mut sub_arr)
+    let has_bps = json_get_i64(body, blen, b"tax_rate_bps", mut bps_arr)
+    if nlen <= 0
+        || clen <= 0
+        || has_sub == 0
+        || sub_arr[0] <= 0
+        || has_bps == 0
+        || bps_arr[0] < 0
+        || bps_arr[0] > 10000
+    {
+        let _ = Http.respond(
+            422,
+            b"{\"errors\":{\"invoice\":[\"invalid invoice_number, customer_name, subtotal_cents, or tax_rate_bps\"]}}",
+        )
+        return 0
+    }
+
+    let bank_ref: [u8; 128] = [0; 128]
+    let br_i = json_get_field(body, blen, b"internal_bank_ref", mut bank_ref)
+    let br_len: u64 = if br_i > 0 { br_i.to_u64() } else { 0 }
+
+    let subtotal: i64 = sub_arr[0]
+    let bps: i64 = bps_arr[0]
+    let tax_cents: i64 = compute_tax_cents(subtotal, bps)
+    let total_cents: i64 = subtotal + tax_cents
+
+    let slug: [u8; 64] = [0; 64]
+    let sglen = slugify(inv_num, nlen.to_u64(), mut slug)
+    let id_buf: [u8; 80] = [0; 80]
+    let ilen = append_lit(mut id_buf, 0, b"inv_")
+    ilen = append_bytes(mut id_buf, ilen, slug, sglen)
+
+    let actor: [u8; 128] = [0; 128]
+    let alen_i = Identity.subject(mut actor)
+    let alen: u64 = if alen_i > 0 { alen_i.to_u64() } else { 0 }
+    let now_ms: i64 = Clock.now_ms()
+    let ts: [u8; 32] = [0; 32]
+    let ts_len = format_iso8601_ms(now_ms, mut ts)
+
+    let doc: [u8; 2048] = [0; 2048]
+    let dlen = build_invoice_doc(
+        mut doc,
+        id_buf,
+        ilen,
+        inv_num,
+        nlen.to_u64(),
+        customer,
+        clen.to_u64(),
+        subtotal,
+        bps,
+        tax_cents,
+        total_cents,
+        total_cents,
+        b"DRAFT",
+        5,
+        b"UNPAID",
+        6,
+        bank_ref,
+        br_len,
+        actor,
+        alen,
+        ts,
+        ts_len,
+    )
+
+    let ins = Data.insert(b"invoices", id_buf[0..ilen], doc[0..dlen])
+    if ins == -2 {
+        let _ = Http.respond(409, b"{\"errors\":{\"invoice_number\":[\"already exists\"]}}")
+        return 0
+    }
+    if ins <= 0 {
+        return 1
+    }
+
+    let out: [u8; 2176] = [0; 2176]
+    let op = append_lit(mut out, 0, b"{\"data\":")
+    op = append_bytes(mut out, op, doc, dlen)
+    op = append_lit(mut out, op, b"}")
+    let _ = Http.respond(201, out[0..op])
+    0
+}
+
+pub fn handle_send_invoice(id: [u8], ilen: u64) -> i32 needs { Http, Data, Identity, Clock } {
+    let existing: [u8; 4096] = [0; 4096]
+    let elen = Data.get(b"invoices", id[0..ilen], mut existing)
+    if elen < 0 {
+        let _ = Http.respond(404, b"{\"errors\":{\"invoice\":[\"not found\"]}}")
+        return 0
+    }
+    let elen_u: u64 = elen.to_u64()
+    let inv_num: [u8; 96] = [0; 96]
+    let nlen = json_get_field(existing, elen_u, b"invoice_number", mut inv_num)
+    let customer: [u8; 128] = [0; 128]
+    let clen = json_get_field(existing, elen_u, b"customer_name", mut customer)
+    let status: [u8; 32] = [0; 32]
+    let st_len = json_get_field(existing, elen_u, b"status", mut status)
+    let paid_status: [u8; 32] = [0; 32]
+    let ps_len = json_get_field(existing, elen_u, b"paid_status", mut paid_status)
+    let bank_ref: [u8; 128] = [0; 128]
+    let br_i = json_get_field(existing, elen_u, b"internal_bank_ref", mut bank_ref)
+    let br_len: u64 = if br_i > 0 { br_i.to_u64() } else { 0 }
+    let created_by: [u8; 128] = [0; 128]
+    let cb_i = json_get_field(existing, elen_u, b"created_by", mut created_by)
+    let cb_len: u64 = if cb_i > 0 { cb_i.to_u64() } else { 0 }
+    let created_at: [u8; 40] = [0; 40]
+    let ca_i = json_get_field(existing, elen_u, b"created_at", mut created_at)
+    let ca_len: u64 = if ca_i > 0 { ca_i.to_u64() } else { 0 }
+
+    let sub_a: [i64; 1] = [0; 1]
+    let bps_a: [i64; 1] = [0; 1]
+    let tax_a: [i64; 1] = [0; 1]
+    let tot_a: [i64; 1] = [0; 1]
+    let due_a: [i64; 1] = [0; 1]
+    if nlen <= 0
+        || clen <= 0
+        || st_len <= 0
+        || ps_len <= 0
+        || json_get_i64(existing, elen_u, b"subtotal_cents", mut sub_a) == 0
+        || json_get_i64(existing, elen_u, b"tax_rate_bps", mut bps_a) == 0
+        || json_get_i64(existing, elen_u, b"tax_cents", mut tax_a) == 0
+        || json_get_i64(existing, elen_u, b"total_cents", mut tot_a) == 0
+        || json_get_i64(existing, elen_u, b"due_amount_cents", mut due_a) == 0
+    {
+        return 1
+    }
+
+    if !eq_prefix(status, st_len, b"DRAFT") {
+        let _ = Http.respond(409, b"{\"errors\":{\"invoice\":[\"only DRAFT invoices can be sent\"]}}")
+        return 0
+    }
+
+    let actor: [u8; 128] = [0; 128]
+    let alen_i = Identity.subject(mut actor)
+    let alen: u64 = if alen_i > 0 { alen_i.to_u64() } else { 0 }
+    let now_ms: i64 = Clock.now_ms()
+    let ts: [u8; 32] = [0; 32]
+    let ts_len = format_iso8601_ms(now_ms, mut ts)
+
+    let new_doc: [u8; 2048] = [0; 2048]
+    let ndlen = build_invoice_doc(
+        mut new_doc,
+        id,
+        ilen,
+        inv_num,
+        nlen.to_u64(),
+        customer,
+        clen.to_u64(),
+        sub_a[0],
+        bps_a[0],
+        tax_a[0],
+        tot_a[0],
+        due_a[0],
+        b"SENT",
+        4,
+        paid_status,
+        ps_len.to_u64(),
+        bank_ref,
+        br_len,
+        created_by,
+        cb_len,
+        created_at,
+        ca_len,
+    )
+
+    let aid: [u8; 96] = [0; 96]
+    let aud_doc: [u8; 1024] = [0; 1024]
+    let tx_buf: [u8; 6144] = [0; 6144]
+    let attempt: u64 = 1
+    while attempt <= 64 {
+        let ailen = append_lit(mut aid, 0, b"aud_send_")
+        ailen = append_u64_dec(mut aid, ailen, now_ms.to_u64())
+        ailen = append_lit(mut aid, ailen, b"_")
+        ailen = append_u64_dec(mut aid, ailen, attempt)
+
+        let adlen = build_audit_doc(
+            mut aud_doc,
+            aid,
+            ailen,
+            b"INVOICE_SENT",
+            id,
+            ilen,
+            tot_a[0],
+            actor,
+            alen,
+            ts,
+            ts_len,
+        )
+
+        let tp: u64 = append_lit(mut tx_buf, 0, b"[{\"op\":\"update\",\"collection\":\"invoices\",\"id\":\"")
+        tp = append_json_escaped(mut tx_buf, tp, id, ilen)
+        tp = append_lit(mut tx_buf, tp, b"\",\"if_match\":{\"status\":\"DRAFT\"},\"doc\":")
+        tp = append_bytes(mut tx_buf, tp, new_doc, ndlen)
+        tp = append_lit(mut tx_buf, tp, b"},{\"op\":\"insert\",\"collection\":\"financial_audit\",\"id\":\"")
+        tp = append_json_escaped(mut tx_buf, tp, aid, ailen)
+        tp = append_lit(mut tx_buf, tp, b"\",\"doc\":")
+        tp = append_bytes(mut tx_buf, tp, aud_doc, adlen)
+        tp = append_lit(mut tx_buf, tp, b"}]")
+
+        let rc = Data.tx(tx_buf[0..tp])
+        if rc == 2 {
+            let out: [u8; 2176] = [0; 2176]
+            let op = append_lit(mut out, 0, b"{\"data\":")
+            op = append_bytes(mut out, op, new_doc, ndlen)
+            op = append_lit(mut out, op, b"}")
+            let _ = Http.respond(200, out[0..op])
+            return 0
+        }
+        if rc == -4 {
+            let _ = Http.respond(409, b"{\"errors\":{\"invoice\":[\"concurrent state conflict\"]}}")
+            return 0
+        }
+        if rc != -2 {
+            return 1
+        }
+        attempt = attempt + 1
+    }
+    1
+}
+
+pub fn handle_record_payment(body: [u8], blen: u64) -> i32 needs { Http, Data, Identity, Clock } {
+    let inv_id: [u8; 96] = [0; 96]
+    let iilen = json_get_field(body, blen, b"invoice_id", mut inv_id)
+    let amt_a: [i64; 1] = [0; 1]
+    let has_amt = json_get_i64(body, blen, b"amount_cents", mut amt_a)
+    if iilen <= 0 || has_amt == 0 || amt_a[0] <= 0 {
+        let _ = Http.respond(422, b"{\"errors\":{\"payment\":[\"invoice_id and positive amount_cents required\"]}}")
+        return 0
+    }
+    let iilen_u: u64 = iilen.to_u64()
+    let amount: i64 = amt_a[0]
+
+    let existing: [u8; 4096] = [0; 4096]
+    let elen = Data.get(b"invoices", inv_id[0..iilen_u], mut existing)
+    if elen < 0 {
+        let _ = Http.respond(404, b"{\"errors\":{\"invoice\":[\"not found\"]}}")
+        return 0
+    }
+    let elen_u: u64 = elen.to_u64()
+    let inv_num: [u8; 96] = [0; 96]
+    let nlen = json_get_field(existing, elen_u, b"invoice_number", mut inv_num)
+    let customer: [u8; 128] = [0; 128]
+    let clen = json_get_field(existing, elen_u, b"customer_name", mut customer)
+    let status: [u8; 32] = [0; 32]
+    let st_len = json_get_field(existing, elen_u, b"status", mut status)
+    let bank_ref: [u8; 128] = [0; 128]
+    let br_i = json_get_field(existing, elen_u, b"internal_bank_ref", mut bank_ref)
+    let br_len: u64 = if br_i > 0 { br_i.to_u64() } else { 0 }
+    let created_by: [u8; 128] = [0; 128]
+    let cb_i = json_get_field(existing, elen_u, b"created_by", mut created_by)
+    let cb_len: u64 = if cb_i > 0 { cb_i.to_u64() } else { 0 }
+    let created_at: [u8; 40] = [0; 40]
+    let ca_i = json_get_field(existing, elen_u, b"created_at", mut created_at)
+    let ca_len: u64 = if ca_i > 0 { ca_i.to_u64() } else { 0 }
+
+    let sub_a: [i64; 1] = [0; 1]
+    let bps_a: [i64; 1] = [0; 1]
+    let tax_a: [i64; 1] = [0; 1]
+    let tot_a: [i64; 1] = [0; 1]
+    let due_a: [i64; 1] = [0; 1]
+    if nlen <= 0
+        || clen <= 0
+        || st_len <= 0
+        || json_get_i64(existing, elen_u, b"subtotal_cents", mut sub_a) == 0
+        || json_get_i64(existing, elen_u, b"tax_rate_bps", mut bps_a) == 0
+        || json_get_i64(existing, elen_u, b"tax_cents", mut tax_a) == 0
+        || json_get_i64(existing, elen_u, b"total_cents", mut tot_a) == 0
+        || json_get_i64(existing, elen_u, b"due_amount_cents", mut due_a) == 0
+    {
+        return 1
+    }
+
+    if !eq_prefix(status, st_len, b"SENT") {
+        let _ = Http.respond(409, b"{\"errors\":{\"payment\":[\"invoice must be SENT before recording payment\"]}}")
+        return 0
+    }
+
+    let cur_due: i64 = due_a[0]
+    if amount > cur_due {
+        let _ = Http.respond(422, b"{\"errors\":{\"payment\":[\"amount exceeds due_amount_cents\"]}}")
+        return 0
+    }
+
+    let new_due: i64 = cur_due - amount
+    let new_status: [u8; 16] = [0; 16]
+    let new_st_len: u64 = if new_due == 0 {
+        append_lit(mut new_status, 0, b"COMPLETED")
+    } else {
+        append_lit(mut new_status, 0, b"SENT")
+    }
+    let new_paid: [u8; 16] = [0; 16]
+    let new_ps_len: u64 = if new_due == 0 {
+        append_lit(mut new_paid, 0, b"PAID")
+    } else {
+        append_lit(mut new_paid, 0, b"PARTIALLY_PAID")
+    }
+
+    let actor: [u8; 128] = [0; 128]
+    let alen_i = Identity.subject(mut actor)
+    let alen: u64 = if alen_i > 0 { alen_i.to_u64() } else { 0 }
+    let now_ms: i64 = Clock.now_ms()
+    let ts: [u8; 32] = [0; 32]
+    let ts_len = format_iso8601_ms(now_ms, mut ts)
+
+    let new_inv: [u8; 2048] = [0; 2048]
+    let nilen = build_invoice_doc(
+        mut new_inv,
+        inv_id,
+        iilen_u,
+        inv_num,
+        nlen.to_u64(),
+        customer,
+        clen.to_u64(),
+        sub_a[0],
+        bps_a[0],
+        tax_a[0],
+        tot_a[0],
+        new_due,
+        new_status,
+        new_st_len,
+        new_paid,
+        new_ps_len,
+        bank_ref,
+        br_len,
+        created_by,
+        cb_len,
+        created_at,
+        ca_len,
+    )
+
+    let pid: [u8; 96] = [0; 96]
+    let pay_doc: [u8; 1024] = [0; 1024]
+    let aid: [u8; 96] = [0; 96]
+    let aud_doc: [u8; 1024] = [0; 1024]
+    let tx_buf: [u8; 8192] = [0; 8192]
+    let attempt: u64 = 1
+    while attempt <= 64 {
+        let pilen = append_lit(mut pid, 0, b"pay_")
+        pilen = append_u64_dec(mut pid, pilen, now_ms.to_u64())
+        pilen = append_lit(mut pid, pilen, b"_")
+        pilen = append_u64_dec(mut pid, pilen, attempt)
+
+        let ailen = append_lit(mut aid, 0, b"aud_pay_")
+        ailen = append_u64_dec(mut aid, ailen, now_ms.to_u64())
+        ailen = append_lit(mut aid, ailen, b"_")
+        ailen = append_u64_dec(mut aid, ailen, attempt)
+
+        let pdlen = build_payment_doc(
+            mut pay_doc,
+            pid,
+            pilen,
+            inv_id,
+            iilen_u,
+            amount,
+            actor,
+            alen,
+            ts,
+            ts_len,
+        )
+        let adlen = build_audit_doc(
+            mut aud_doc,
+            aid,
+            ailen,
+            b"PAYMENT_RECORDED",
+            inv_id,
+            iilen_u,
+            amount,
+            actor,
+            alen,
+            ts,
+            ts_len,
+        )
+
+        let tp: u64 = append_lit(mut tx_buf, 0, b"[{\"op\":\"update\",\"collection\":\"invoices\",\"id\":\"")
+        tp = append_json_escaped(mut tx_buf, tp, inv_id, iilen_u)
+        tp = append_lit(mut tx_buf, tp, b"\",\"if_match\":{\"status\":\"SENT\",\"due_amount_cents\":")
+        tp = append_i64_dec(mut tx_buf, tp, cur_due)
+        tp = append_lit(mut tx_buf, tp, b"},\"doc\":")
+        tp = append_bytes(mut tx_buf, tp, new_inv, nilen)
+        tp = append_lit(mut tx_buf, tp, b"},{\"op\":\"insert\",\"collection\":\"payments\",\"id\":\"")
+        tp = append_json_escaped(mut tx_buf, tp, pid, pilen)
+        tp = append_lit(mut tx_buf, tp, b"\",\"doc\":")
+        tp = append_bytes(mut tx_buf, tp, pay_doc, pdlen)
+        tp = append_lit(mut tx_buf, tp, b"},{\"op\":\"insert\",\"collection\":\"financial_audit\",\"id\":\"")
+        tp = append_json_escaped(mut tx_buf, tp, aid, ailen)
+        tp = append_lit(mut tx_buf, tp, b"\",\"doc\":")
+        tp = append_bytes(mut tx_buf, tp, aud_doc, adlen)
+        tp = append_lit(mut tx_buf, tp, b"}]")
+
+        let rc = Data.tx(tx_buf[0..tp])
+        if rc == 3 {
+            let out: [u8; 4096] = [0; 4096]
+            let op = append_lit(mut out, 0, b"{\"data\":")
+            op = append_bytes(mut out, op, pay_doc, pdlen)
+            op = append_lit(mut out, op, b",\"invoice\":")
+            op = append_bytes(mut out, op, new_inv, nilen)
+            op = append_lit(mut out, op, b"}")
+            let _ = Http.respond(201, out[0..op])
+            return 0
+        }
+        if rc == -4 {
+            let _ = Http.respond(409, b"{\"errors\":{\"payment\":[\"concurrent invoice modification conflict\"]}}")
+            return 0
+        }
+        if rc != -2 {
+            return 1
+        }
+        attempt = attempt + 1
+    }
+    1
+}
+
+pub fn handle_void_invoice(id: [u8], ilen: u64) -> i32 needs { Http, Data, Identity, Clock } {
+    let existing: [u8; 4096] = [0; 4096]
+    let elen = Data.get(b"invoices", id[0..ilen], mut existing)
+    if elen < 0 {
+        let _ = Http.respond(404, b"{\"errors\":{\"invoice\":[\"not found\"]}}")
+        return 0
+    }
+    let elen_u: u64 = elen.to_u64()
+    let inv_num: [u8; 96] = [0; 96]
+    let nlen = json_get_field(existing, elen_u, b"invoice_number", mut inv_num)
+    let customer: [u8; 128] = [0; 128]
+    let clen = json_get_field(existing, elen_u, b"customer_name", mut customer)
+    let status: [u8; 32] = [0; 32]
+    let st_len = json_get_field(existing, elen_u, b"status", mut status)
+    let paid_status: [u8; 32] = [0; 32]
+    let ps_len = json_get_field(existing, elen_u, b"paid_status", mut paid_status)
+    let bank_ref: [u8; 128] = [0; 128]
+    let br_i = json_get_field(existing, elen_u, b"internal_bank_ref", mut bank_ref)
+    let br_len: u64 = if br_i > 0 { br_i.to_u64() } else { 0 }
+    let created_by: [u8; 128] = [0; 128]
+    let cb_i = json_get_field(existing, elen_u, b"created_by", mut created_by)
+    let cb_len: u64 = if cb_i > 0 { cb_i.to_u64() } else { 0 }
+    let created_at: [u8; 40] = [0; 40]
+    let ca_i = json_get_field(existing, elen_u, b"created_at", mut created_at)
+    let ca_len: u64 = if ca_i > 0 { ca_i.to_u64() } else { 0 }
+
+    let sub_a: [i64; 1] = [0; 1]
+    let bps_a: [i64; 1] = [0; 1]
+    let tax_a: [i64; 1] = [0; 1]
+    let tot_a: [i64; 1] = [0; 1]
+    if nlen <= 0
+        || clen <= 0
+        || st_len <= 0
+        || ps_len <= 0
+        || json_get_i64(existing, elen_u, b"subtotal_cents", mut sub_a) == 0
+        || json_get_i64(existing, elen_u, b"tax_rate_bps", mut bps_a) == 0
+        || json_get_i64(existing, elen_u, b"tax_cents", mut tax_a) == 0
+        || json_get_i64(existing, elen_u, b"total_cents", mut tot_a) == 0
+    {
+        return 1
+    }
+
+    let is_open: bool = eq_prefix(status, st_len, b"DRAFT") || eq_prefix(status, st_len, b"SENT")
+    if !is_open || !eq_prefix(paid_status, ps_len, b"UNPAID") {
+        let _ = Http.respond(409, b"{\"errors\":{\"invoice\":[\"cannot void paid, completed, or already voided invoice\"]}}")
+        return 0
+    }
+
+    let actor: [u8; 128] = [0; 128]
+    let alen_i = Identity.subject(mut actor)
+    let alen: u64 = if alen_i > 0 { alen_i.to_u64() } else { 0 }
+    let now_ms: i64 = Clock.now_ms()
+    let ts: [u8; 32] = [0; 32]
+    let ts_len = format_iso8601_ms(now_ms, mut ts)
+
+    let new_doc: [u8; 2048] = [0; 2048]
+    let ndlen = build_invoice_doc(
+        mut new_doc,
+        id,
+        ilen,
+        inv_num,
+        nlen.to_u64(),
+        customer,
+        clen.to_u64(),
+        sub_a[0],
+        bps_a[0],
+        tax_a[0],
+        tot_a[0],
+        0,
+        b"VOID",
+        4,
+        b"UNPAID",
+        6,
+        bank_ref,
+        br_len,
+        created_by,
+        cb_len,
+        created_at,
+        ca_len,
+    )
+
+    let aid: [u8; 96] = [0; 96]
+    let aud_doc: [u8; 1024] = [0; 1024]
+    let tx_buf: [u8; 6144] = [0; 6144]
+    let attempt: u64 = 1
+    while attempt <= 64 {
+        let ailen = append_lit(mut aid, 0, b"aud_void_")
+        ailen = append_u64_dec(mut aid, ailen, now_ms.to_u64())
+        ailen = append_lit(mut aid, ailen, b"_")
+        ailen = append_u64_dec(mut aid, ailen, attempt)
+
+        let adlen = build_audit_doc(
+            mut aud_doc,
+            aid,
+            ailen,
+            b"INVOICE_VOIDED",
+            id,
+            ilen,
+            tot_a[0],
+            actor,
+            alen,
+            ts,
+            ts_len,
+        )
+
+        let tp: u64 = append_lit(mut tx_buf, 0, b"[{\"op\":\"update\",\"collection\":\"invoices\",\"id\":\"")
+        tp = append_json_escaped(mut tx_buf, tp, id, ilen)
+        tp = append_lit(mut tx_buf, tp, b"\",\"if_match\":{\"status\":\"")
+        tp = append_json_escaped(mut tx_buf, tp, status, st_len.to_u64())
+        tp = append_lit(mut tx_buf, tp, b"\",\"paid_status\":\"UNPAID\"},\"doc\":")
+        tp = append_bytes(mut tx_buf, tp, new_doc, ndlen)
+        tp = append_lit(mut tx_buf, tp, b"},{\"op\":\"insert\",\"collection\":\"financial_audit\",\"id\":\"")
+        tp = append_json_escaped(mut tx_buf, tp, aid, ailen)
+        tp = append_lit(mut tx_buf, tp, b"\",\"doc\":")
+        tp = append_bytes(mut tx_buf, tp, aud_doc, adlen)
+        tp = append_lit(mut tx_buf, tp, b"}]")
+
+        let rc = Data.tx(tx_buf[0..tp])
+        if rc == 2 {
+            let out: [u8; 2176] = [0; 2176]
+            let op = append_lit(mut out, 0, b"{\"data\":")
+            op = append_bytes(mut out, op, new_doc, ndlen)
+            op = append_lit(mut out, op, b"}")
+            let _ = Http.respond(200, out[0..op])
+            return 0
+        }
+        if rc == -4 {
+            let _ = Http.respond(409, b"{\"errors\":{\"invoice\":[\"concurrent void conflict\"]}}")
+            return 0
+        }
+        if rc != -2 {
+            return 1
+        }
+        attempt = attempt + 1
+    }
+    1
+}
+
+pub fn handle_list_audit() -> i32 needs { Http, Data } {
+    let qbuf: [u8; 32000] = [0; 32000]
+    let qlen = Data.query(b"financial_audit", b"", 50, 0, mut qbuf)
+    let out: [u8; 32512] = [0; 32512]
+    let pos = append_lit(mut out, 0, b"{\"data\":")
+    if qlen >= 2 {
+        pos = append_bytes(mut out, pos, qbuf, qlen.to_u64())
+    } else {
+        pos = append_lit(mut out, pos, b"[]")
+    }
+    pos = append_lit(mut out, pos, b"}")
+    let _ = Http.respond(200, out[0..pos])
+    0
+}
+
+test "erp invoicing integer-cent tax math and route parsing" {
+    assert compute_tax_cents(10000, 1000) == 1000
+    assert compute_tax_cents(5000, 500) == 250
+    assert compute_tax_cents(25000, 800) == 2000
+    assert compute_tax_cents(12345, 0) == 0
+
+    let id: [u8; 64] = [0; 64]
+    let n1 = extract_path_param(b"/api/v1/invoices/inv_1/send", 27, b"/api/v1/invoices/", b"/send", mut id)
+    assert n1 == 5
+    assert eq_prefix(id, n1, b"inv_1")
+
+    let n2 = extract_path_param(b"/api/v1/invoices/inv_2/void", 27, b"/api/v1/invoices/", b"/void", mut id)
+    assert n2 == 5
+    assert eq_prefix(id, n2, b"inv_2")
+
+    let doc: [u8; 1024] = [0; 1024]
+    let dlen = build_invoice_doc(
+        mut doc,
+        b"inv_1",
+        5,
+        b"INV-1",
+        5,
+        b"Acme",
+        4,
+        10000,
+        1000,
+        1000,
+        11000,
+        7000,
+        b"SENT",
+        4,
+        b"PARTIALLY_PAID",
+        14,
+        b"IBAN-1",
+        6,
+        b"acct1",
+        5,
+        b"2026-01-01T00:00:00.000Z",
+        24,
+    )
+    let due: [i64; 1] = [0; 1]
+    assert json_get_i64(doc, dlen, b"due_amount_cents", mut due) == 1
+    assert due[0] == 7000
+    let ps: [u8; 32] = [0; 32]
+    let pslen = json_get_field(doc, dlen, b"paid_status", mut ps)
+    assert eq_prefix(ps, pslen, b"PARTIALLY_PAID")
+}

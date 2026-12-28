@@ -352,3 +352,23 @@
   - `./evolution-loop/scripts/loop-check.sh`：**ALL CHECKS PASSED**（`cargo fmt --check`、`clippy -D warnings`、全量 `cargo test --locked`、Hermit fmt、`orders`/`compute`/`commerce` 回归、Target 1 13/13 Hurl / 157 请求、Target 2 4/4 Hurl / 21 请求、Target 3 `erp_core` 3/3 Blood 单测 + `01_inventory_stock_ledger.hurl` 11/11 + `02_orders_approval_rbac.hurl` 14/14 全部通过）。
 - **未运行项与限制**：未在 QEMU 重跑 Hermit 镜像矩阵（本轮未触碰可信内核与 Builder 逻辑）；Target 3 剩余 2 个业务切片（`S3-05`、`S3-06`）。
 - **下一轮（Iteration 18）最小任务**：攻克 Target 3 **`S3-05`（Crater 整数分发票、税率、分期付款、作废与只追加财务审计）** — 在 `erp_core` 清单增量声明 `invoices`、`payments`（只追加）与 `financial_audit`（只追加）集合（均限定 `allowed_roles: [accountant, admin]`）及 `/api/v1/invoices`、`/send`、`/void`、`/api/v1/payments`、`/api/v1/audit` 路由（`required_roles: [accountant, admin]`），新增纯 Blood `invoicing.blood` 实现整数分税额计算（`tax_cents = subtotal_cents * tax_rate_bps / 10000`）与 `Data.tx` 原子付款/作废 + 审计入账，补充宿主侧角色隔离/审计防篡改测试，接入并跑通 `03_invoicing_payments_audit.hurl`（12 步）！
+
+## Iteration 18 — 完成 `S3-05`：纯 Blood Crater 整数分发票、税率、分期付款、作废与只追加财务审计（2026-12-28）
+
+- **目标**：在不改动可信底座 `src/`、不扩大原语边界的前提下，复用宿主 HTTP/Data RBAC（`GAP-009`）、不可伪造主体身份（`GAP-002`）与声明式原子事务 `Data.tx`（`GAP-008`）完成 Target 3 切片 `S3-05`（`03_invoicing_payments_audit.hurl`，12 步），实现与 Crater 语义一致的整数分财务状态机与防篡改审计（`I06`）。
+- **核心改动**：
+  - **清单与 SDK 校验**：
+    - `evolution-loop/targets/03-erp-inventory-invoice/app/manifest.yaml`：增量声明 5 条财务路由（`POST /api/v1/invoices`、`/send`、`/void`、`POST /api/v1/payments`、`GET /api/v1/audit`，全部宿主强制 `required_roles: [accountant, admin]`）及 3 个集合：`invoices`（`unique_fields: [invoice_number]`）、只追加 `payments` 与只追加 `financial_audit`（全部限定 `allowed_roles: [accountant, admin]`，无 `delete` 且 `payments`/`financial_audit` 无 `update`）；经 `aegis-sdk generate` 比对确认生成绑定 `aegis.blood` / `package.blood` 零差异。
+  - **纯 Blood 财务逻辑**：
+    - `evolution-loop/targets/03-erp-inventory-invoice/app/invoicing.blood`：实现整数分税额计算 `compute_tax_cents`（`(subtotal_cents * tax_rate_bps) / 10000`）、发票全生命周期（`DRAFT` -> `SENT` -> `PARTIALLY_PAID` / `PAID`+`COMPLETED` 或未付 `VOID`）、草稿拒付 `409`、超付拒收 `422`、已付拒作废 `409` 及 Blood 单测；所有状态迁移与付款均通过 `Data.tx` + `if_match` 原子更新发票并同步写入不可篡改 `payments` / `financial_audit`（含宿主 `Identity.subject()` 与 `Clock.now_ms()`）。
+    - `evolution-loop/targets/03-erp-inventory-invoice/app/lib.blood`：接入 5 条 Crater 财务路由。
+  - **宿主侧安全测试（允许 + 拒绝 + 恶意 Wasm 替换）**：
+    - `tests/data_transactions.rs` 新增 `erp_financial_rbac_and_audit_immutability_allow_deny_and_malicious_wasm`（全套件 6/6）：加载 `erp_core` 真实清单验证——`clerk`/`approver` 访问财务路由在启动 Wasm 前被拒绝且 0 后端访问；`accountant` 合法执行 3-op 原子分期付款（`invoices`+`payments`+`financial_audit`）；恶意 `clerk` Wasm 在允许路由 `/api/order/so` 伪造 `invoices` 被宿主 Data RBAC 拒绝（0 写入）；恶意 `accountant` Wasm 试图修改或删除只追加 `financial_audit`/`payments` 被整批拒绝（0 写入，原记录完好）。
+  - **契约回归接入**：
+    - `evolution-loop/targets/03-erp-inventory-invoice/run-conformance.sh`：接入 `03_invoicing_payments_audit.hurl`（与 `01`、`02` 串联）。
+- **受影响的信任边界与不变量**：本轮未改动可信底座 `src/`，全量保持 `I01–I07` 与 `F01–F04`；财务职责分离与账本不可篡改均由宿主 HTTP `required_roles` + Data `allowed_roles` + 只追加操作白名单三重硬保障。
+- **验证命令与结果**：
+  - `cargo fmt && cargo test --locked --test data_transactions`：6/6 通过。
+  - `./evolution-loop/scripts/loop-check.sh`：**ALL CHECKS PASSED**（`cargo fmt --check`、`clippy -D warnings`、全量 `cargo test --locked`、Hermit fmt、`orders`/`compute`/`commerce` 回归、Target 1 13/13 Hurl / 157 请求、Target 2 4/4 Hurl / 21 请求 + 宿主 Webhook 校验、Target 3 `erp_core` 4/4 Blood 单测 + `01` 11/11 + `02` 14/14 + `03` 12/12 全部通过）。
+- **未运行项与限制**：未在 QEMU 重跑 Hermit 镜像矩阵（本轮未触碰可信内核与 Builder）；Target 3 仅剩最后 1 个切片 `S3-06`。
+- **下一轮（Iteration 19 — 最终收官切片 `S3-06`）最小任务**：攻克 Target 3 收官切片 **`S3-06`（>4 KiB 发票文档导出 Storage + 宿主受控降级税务 Webhook M1 Flow）** — 在 `erp_core/manifest.yaml` 增量声明只读目标集合 `tax_reports`、`declassifications: [tax_report]`（剥离 `internal_bank_ref`）、`storage`（`max_bytes: 262144`、`max_object_bytes: 32768`、`write_roles: [accountant, admin]`）、`network.operations[tax_webhook]`（`allow_sources: [public, { declassified: tax_report }]`）与 3 条路由（`/export`、`/document`、`/notify-tax`），重新生成同步 SDK，在纯 Blood `invoicing.blood` 实现文档导出/读取/降级外发，补充跨能力 ERP 端到端恶意 Wasm 替换防泄密安全测试，接入 `04_invoice_export_and_tax_webhook.hurl`（6 步）+ 宿主 Webhook 零隐私字段校验，跑通全量 `loop-check.sh` 后将 Target 3 与顶层状态设为 `completed`、提交本地分支并删除自动循环触发器！

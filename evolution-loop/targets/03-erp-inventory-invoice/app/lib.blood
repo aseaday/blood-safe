@@ -108,6 +108,32 @@ pub fn handle() -> i32 needs { Http, Data, Identity, Clock, Secret } {
         if ilen4 > 0 {
             return handle_receive_po(id_buf, ilen4.to_u64())
         }
+        let ilen5 = extract_path_param(path_buf, plen, b"/api/v1/invoices/", b"/send", mut id_buf)
+        if ilen5 > 0 {
+            return handle_send_invoice(id_buf, ilen5.to_u64())
+        }
+        let ilen6 = extract_path_param(path_buf, plen, b"/api/v1/invoices/", b"/void", mut id_buf)
+        if ilen6 > 0 {
+            return handle_void_invoice(id_buf, ilen6.to_u64())
+        }
+    }
+
+    if eq_prefix(method_buf, mlen, b"POST") && eq_prefix(path_buf, plen, b"/api/v1/invoices") {
+        let body: [u8; 8192] = [0; 8192]
+        let blen = Http.body(mut body)
+        let blen_u: u64 = if blen > 0 { blen.to_u64() } else { 0 }
+        return handle_create_invoice(body, blen_u)
+    }
+
+    if eq_prefix(method_buf, mlen, b"POST") && eq_prefix(path_buf, plen, b"/api/v1/payments") {
+        let body: [u8; 8192] = [0; 8192]
+        let blen = Http.body(mut body)
+        let blen_u: u64 = if blen > 0 { blen.to_u64() } else { 0 }
+        return handle_record_payment(body, blen_u)
+    }
+
+    if eq_prefix(method_buf, mlen, b"GET") && eq_prefix(path_buf, plen, b"/api/v1/audit") {
+        return handle_list_audit()
     }
 
     let _ = Http.respond(404, b"{\"errors\":{\"resource\":[\"not found\"]}}")

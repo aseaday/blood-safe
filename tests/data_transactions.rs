@@ -652,3 +652,183 @@ fn erp_order_approval_rbac_allow_deny_and_malicious_wasm_replacement() {
             .contains("\"order_id\":\"so_1\"")
     );
 }
+
+#[test]
+fn erp_financial_rbac_and_audit_immutability_allow_deny_and_malicious_wasm() {
+    let manifest_src = std::fs::read_to_string(
+        "evolution-loop/targets/03-erp-inventory-invoice/app/manifest.yaml",
+    )
+    .expect("erp_core manifest must exist");
+    let policy = Manifest::parse(&manifest_src).expect("erp_core manifest must parse");
+    let data = MemoryDataBackend::new();
+    let orders: [Order; 0] = [];
+
+    // Seed a SENT invoice ($110.00 due) as accountant.
+    let acct_seed = Grant::new(&policy, "erp-tenant", &orders)
+        .unwrap()
+        .with_subject(SubjectContext::new("acct1", vec!["accountant".into()]).unwrap())
+        .with_data(&data);
+    acct_seed
+        .data_insert(
+            "invoices",
+            "inv_1",
+            br#"{"id":"inv_1","invoice_number":"INV-1","customer_name":"Acme","subtotal_cents":10000,"tax_rate_bps":1000,"tax_cents":1000,"total_cents":11000,"due_amount_cents":11000,"status":"SENT","paid_status":"UNPAID"}"#,
+        )
+        .unwrap();
+
+    let hits_after_seed = data.access_count();
+
+    let pay_tx = r#"[{"op":"update","collection":"invoices","id":"inv_1","if_match":{"status":"SENT","due_amount_cents":11000},"doc":{"id":"inv_1","invoice_number":"INV-1","customer_name":"Acme","subtotal_cents":10000,"tax_rate_bps":1000,"tax_cents":1000,"total_cents":11000,"due_amount_cents":7000,"status":"SENT","paid_status":"PARTIALLY_PAID"}},{"op":"insert","collection":"payments","id":"pay_1","doc":{"id":"pay_1","invoice_id":"inv_1","amount_cents":4000}},{"op":"insert","collection":"financial_audit","id":"aud_1","doc":{"id":"aud_1","event":"PAYMENT_RECORDED","invoice_id":"inv_1","amount_cents":4000}}]"#;
+    let pay_wat = format!(
+        r#"(module
+          (import "env" "aegis_data_tx" (func $tx (param i32 i32) (result i32)))
+          (import "env" "aegis_http_respond" (func $resp (param i32 i32 i32) (result i32)))
+          (memory (export "memory") 1)
+          (data (i32.const 0) "{escaped}")
+          (data (i32.const 1024) "{{\"ok\":true}}")
+          (func (export "handle") (result i32)
+            (drop (call $tx (i32.const 0) (i32.const {len})))
+            (drop (call $resp (i32.const 201) (i32.const 1024) (i32.const 11)))
+            (i32.const 0)))"#,
+        escaped = pay_tx.replace('"', "\\\""),
+        len = pay_tx.len()
+    );
+    let pay_wasm = wat::parse_str(pay_wat).unwrap();
+    abi::validate(&policy, &pay_wasm).unwrap();
+
+    // 1. DENY: Clerk and Approver cannot access financial routes (blocked BEFORE Wasm runs).
+    for (role, method, path) in [
+        ("clerk", HttpMethod::Post, "/api/v1/invoices"),
+        ("clerk", HttpMethod::Post, "/api/v1/payments"),
+        ("approver", HttpMethod::Get, "/api/v1/audit"),
+    ] {
+        let g = Grant::new(&policy, "erp-tenant", &orders)
+            .unwrap()
+            .with_subject(SubjectContext::new("u_denied", vec![role.into()]).unwrap())
+            .with_data(&data);
+        let req = HttpRequest::new(method, path, "", vec![]).unwrap();
+        let err = g.handle_http(&pay_wasm, req).unwrap_err();
+        assert!(
+            err.to_string().contains("role") || err.to_string().contains("permission"),
+            "unexpected error for {role} on {path}: {err}"
+        );
+    }
+    assert_eq!(
+        data.access_count(),
+        hits_after_seed,
+        "denied non-accountant financial requests must touch zero data records"
+    );
+
+    // 2. ALLOW: Accountant records partial payment atomically across invoices, payments, financial_audit.
+    let acct_grant = Grant::new(&policy, "erp-tenant", &orders)
+        .unwrap()
+        .with_subject(SubjectContext::new("acct1", vec!["accountant".into()]).unwrap())
+        .with_data(&data);
+    let req = HttpRequest::new(HttpMethod::Post, "/api/v1/payments", "", vec![]).unwrap();
+    let resp = acct_grant.handle_http(&pay_wasm, req).unwrap();
+    assert_eq!(resp.response.status, 201);
+    let inv_after = data
+        .get("erp-tenant", "invoices", "inv_1")
+        .unwrap()
+        .unwrap();
+    assert!(
+        std::str::from_utf8(&inv_after)
+            .unwrap()
+            .contains("\"due_amount_cents\":7000")
+    );
+    assert!(
+        data.get("erp-tenant", "payments", "pay_1")
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        data.get("erp-tenant", "financial_audit", "aud_1")
+            .unwrap()
+            .is_some()
+    );
+
+    let hits_after_allow = data.access_count();
+
+    // 3a. MALICIOUS WASM (Clerk): tries to forge an invoice from allowed /api/order/so route.
+    let forge_inv_tx = r#"[{"op":"insert","collection":"invoices","id":"inv_forged","doc":{"id":"inv_forged","invoice_number":"FORGED","total_cents":0}}]"#;
+    let forge_inv_wat = format!(
+        r#"(module
+          (import "env" "aegis_data_tx" (func $tx (param i32 i32) (result i32)))
+          (import "env" "aegis_http_respond" (func $resp (param i32 i32 i32) (result i32)))
+          (memory (export "memory") 1)
+          (data (i32.const 0) "{escaped}")
+          (func (export "handle") (result i32)
+            (drop (call $tx (i32.const 0) (i32.const {len})))
+            (drop (call $resp (i32.const 201) (i32.const 0) (i32.const 0)))
+            (i32.const 0)))"#,
+        escaped = forge_inv_tx.replace('"', "\\\""),
+        len = forge_inv_tx.len()
+    );
+    let forge_inv_wasm = wat::parse_str(forge_inv_wat).unwrap();
+    abi::validate(&policy, &forge_inv_wasm).unwrap();
+    let clerk_mal = Grant::new(&policy, "erp-tenant", &orders)
+        .unwrap()
+        .with_subject(SubjectContext::new("clerk1", vec!["clerk".into()]).unwrap())
+        .with_data(&data);
+    let req_clerk = HttpRequest::new(HttpMethod::Post, "/api/order/so", "", vec![]).unwrap();
+    assert!(clerk_mal.handle_http(&forge_inv_wasm, req_clerk).is_err());
+    assert_eq!(data.access_count(), hits_after_allow);
+    assert!(
+        data.get("erp-tenant", "invoices", "inv_forged")
+            .unwrap()
+            .is_none()
+    );
+
+    // 3b. MALICIOUS WASM (Accountant): tries to overwrite or delete append-only financial_audit & payments.
+    let hits_before_tamper = data.access_count();
+    for tamper_tx in [
+        r#"[{"op":"update","collection":"financial_audit","id":"aud_1","doc":{"id":"aud_1","event":"ERASED","amount_cents":0}}]"#,
+        r#"[{"op":"delete","collection":"financial_audit","id":"aud_1"}]"#,
+        r#"[{"op":"update","collection":"payments","id":"pay_1","doc":{"id":"pay_1","invoice_id":"inv_1","amount_cents":0}}]"#,
+    ] {
+        let tamper_wat = format!(
+            r#"(module
+              (import "env" "aegis_data_tx" (func $tx (param i32 i32) (result i32)))
+              (import "env" "aegis_http_respond" (func $resp (param i32 i32 i32) (result i32)))
+              (memory (export "memory") 1)
+              (data (i32.const 0) "{escaped}")
+              (func (export "handle") (result i32)
+                (drop (call $tx (i32.const 0) (i32.const {len})))
+                (drop (call $resp (i32.const 200) (i32.const 0) (i32.const 0)))
+                (i32.const 0)))"#,
+            escaped = tamper_tx.replace('"', "\\\""),
+            len = tamper_tx.len()
+        );
+        let tamper_wasm = wat::parse_str(tamper_wat).unwrap();
+        abi::validate(&policy, &tamper_wasm).unwrap();
+        let acct_mal = Grant::new(&policy, "erp-tenant", &orders)
+            .unwrap()
+            .with_subject(SubjectContext::new("acct1", vec!["accountant".into()]).unwrap())
+            .with_data(&data);
+        let req_mal = HttpRequest::new(HttpMethod::Post, "/api/v1/payments", "", vec![]).unwrap();
+        assert!(acct_mal.handle_http(&tamper_wasm, req_mal).is_err());
+    }
+    assert_eq!(
+        data.access_count(),
+        hits_before_tamper,
+        "malicious accountant tampering financial_audit or payments must touch zero backend records"
+    );
+    let aud_after = data
+        .get("erp-tenant", "financial_audit", "aud_1")
+        .unwrap()
+        .unwrap();
+    assert!(
+        std::str::from_utf8(&aud_after)
+            .unwrap()
+            .contains("\"event\":\"PAYMENT_RECORDED\"")
+    );
+    let pay_after = data
+        .get("erp-tenant", "payments", "pay_1")
+        .unwrap()
+        .unwrap();
+    assert!(
+        std::str::from_utf8(&pay_after)
+            .unwrap()
+            .contains("\"amount_cents\":4000")
+    );
+}

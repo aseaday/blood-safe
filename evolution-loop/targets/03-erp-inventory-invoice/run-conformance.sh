@@ -60,4 +60,5 @@ python3 "$ROOT/evolution-loop/scripts/hurl_runner.py" \
   --var "accountant_token=$ACCOUNTANT_TOKEN" \
   --var "admin_token=$ADMIN_TOKEN" \
   "$ROOT/evolution-loop/targets/03-erp-inventory-invoice/conformance/01_inventory_stock_ledger.hurl" \
-  "$ROOT/evolution-loop/targets/03-erp-inventory-invoice/conformance/02_orders_approval_rbac.hurl"
+  "$ROOT/evolution-loop/targets/03-erp-inventory-invoice/conformance/02_orders_approval_rbac.hurl" \
+  "$ROOT/evolution-loop/targets/03-erp-inventory-invoice/conformance/03_invoicing_payments_audit.hurl"

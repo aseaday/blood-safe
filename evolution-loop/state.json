@@ -2,7 +2,7 @@
   "version": 1,
   "branch": "iter/oss-driven-primitives",
   "status": "running",
-  "iteration": 17,
+  "iteration": 18,
   "consecutive_failures": 0,
   "active_target": "03-erp-inventory-invoice",
   "trigger_tag": "blood-safe-oss-primitive-loop",
@@ -154,7 +154,7 @@
         {
           "id": "S3-05",
           "title": "Invoicing, tax, partial payments & tamper-evident financial audit",
-          "status": "pending",
+          "status": "passed",
           "gaps": ["GAP-008"],
           "acceptance": "Invoice lifecycle (draft -> sent -> partial -> paid -> void) matches Crater semantics and satisfies I06 audit invariant."
         },
