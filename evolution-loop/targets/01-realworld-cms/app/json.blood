@@ -306,6 +306,331 @@ pub fn extract_path_param(
     w.to_i32()
 }
 
+// Extract a non-negative integer field value from JSON object; returns -1 if missing/non-int.
+pub fn json_get_i64(doc: [u8], doc_len: u64, key: [u8]) -> i64 {
+    let klen: u64 = key.len()
+    let i: u64 = 0
+    while i < doc_len && i < doc.len() {
+        let ch: u8 = doc[i]
+        if ch == 34 {
+            let end_q: u64 = i + 1
+            let matched: bool = true
+            let k: u64 = 0
+            while end_q < doc_len && end_q < doc.len() {
+                let c: u8 = doc[end_q]
+                if c == 92 && end_q + 1 < doc_len {
+                    matched = false
+                    end_q = end_q + 2
+                    continue
+                }
+                if c == 34 {
+                    break
+                }
+                if k >= klen || c != key[k] {
+                    matched = false
+                }
+                k = k + 1
+                end_q = end_q + 1
+            }
+            if end_q >= doc_len || doc[end_q] != 34 {
+                return -1
+            }
+            let p: u64 = end_q + 1
+            while p < doc_len && is_ws(doc[p]) {
+                p = p + 1
+            }
+            if matched && k == klen && p < doc_len && doc[p] == 58 {
+                p = p + 1
+                while p < doc_len && is_ws(doc[p]) {
+                    p = p + 1
+                }
+                let start: u64 = p
+                while p < doc_len && doc[p] >= 48 && doc[p] <= 57 {
+                    p = p + 1
+                }
+                if p > start {
+                    return parse_u64_dec(doc[start..p], p - start)
+                }
+                return -1
+            }
+            i = end_q + 1
+            continue
+        }
+        i = i + 1
+    }
+    -1
+}
+
+// Tri-state JSON string array extractor (e.g. "tagList": ["a", "b"]):
+//   >= 2 : normalized compact JSON array written to `out` (returns byte len)
+//   -1   : explicit JSON `null`
+//   -2   : field missing
+//   -3   : malformed or non-string-array value
+pub fn json_get_str_array(doc: [u8], doc_len: u64, key: [u8], mut out: [u8]) -> i32 {
+    let klen: u64 = key.len()
+    let i: u64 = 0
+    while i < doc_len && i < doc.len() {
+        let ch: u8 = doc[i]
+        if ch == 34 {
+            let end_q: u64 = i + 1
+            let matched: bool = true
+            let k: u64 = 0
+            while end_q < doc_len && end_q < doc.len() {
+                let c: u8 = doc[end_q]
+                if c == 92 && end_q + 1 < doc_len {
+                    matched = false
+                    end_q = end_q + 2
+                    continue
+                }
+                if c == 34 {
+                    break
+                }
+                if k >= klen || c != key[k] {
+                    matched = false
+                }
+                k = k + 1
+                end_q = end_q + 1
+            }
+            if end_q >= doc_len || doc[end_q] != 34 {
+                return -2
+            }
+            let p: u64 = end_q + 1
+            while p < doc_len && is_ws(doc[p]) {
+                p = p + 1
+            }
+            if matched && k == klen && p < doc_len && doc[p] == 58 {
+                p = p + 1
+                while p < doc_len && is_ws(doc[p]) {
+                    p = p + 1
+                }
+                if p + 4 <= doc_len
+                    && doc[p] == 110
+                    && doc[p + 1] == 117
+                    && doc[p + 2] == 108
+                    && doc[p + 3] == 108
+                {
+                    return -1
+                }
+                if p >= doc_len || doc[p] != 91 {
+                    return -3
+                }
+                p = p + 1
+                let w: u64 = append_lit(mut out, 0, b"[")
+                let count: u64 = 0
+                while p < doc_len {
+                    while p < doc_len && is_ws(doc[p]) {
+                        p = p + 1
+                    }
+                    if p >= doc_len {
+                        return -3
+                    }
+                    if doc[p] == 93 {
+                        w = append_lit(mut out, w, b"]")
+                        return w.to_i32()
+                    }
+                    if count > 0 {
+                        if doc[p] != 44 {
+                            return -3
+                        }
+                        p = p + 1
+                        while p < doc_len && is_ws(doc[p]) {
+                            p = p + 1
+                        }
+                        if p >= doc_len {
+                            return -3
+                        }
+                        w = append_lit(mut out, w, b",")
+                    }
+                    if doc[p] != 34 {
+                        return -3
+                    }
+                    w = append_lit(mut out, w, b"\"")
+                    p = p + 1
+                    while p < doc_len {
+                        let vc: u8 = doc[p]
+                        if vc == 34 {
+                            w = append_lit(mut out, w, b"\"")
+                            p = p + 1
+                            break
+                        }
+                        if vc == 92 && p + 1 < doc_len {
+                            if w + 2 > out.len() {
+                                return -3
+                            }
+                            out[w] = vc
+                            out[w + 1] = doc[p + 1]
+                            w = w + 2
+                            p = p + 2
+                            continue
+                        }
+                        if w >= out.len() {
+                            return -3
+                        }
+                        out[w] = vc
+                        w = w + 1
+                        p = p + 1
+                    }
+                    count = count + 1
+                }
+                return -3
+            }
+            i = end_q + 1
+            continue
+        }
+        i = i + 1
+    }
+    -2
+}
+
+// Find start index of next `{` object inside a JSON array starting at `from`. Returns -1 if none.
+pub fn json_find_obj_start(arr: [u8], arr_len: u64, from: u64) -> i32 {
+    let p: u64 = from
+    while p < arr_len && p < arr.len() {
+        let ch: u8 = arr[p]
+        if ch == 123 {
+            return p.to_i32()
+        }
+        if ch == 93 {
+            return -1
+        }
+        p = p + 1
+    }
+    -1
+}
+
+// Find exclusive end index (right after matching `}`) of JSON object starting at `obj_start`.
+pub fn json_find_obj_end(arr: [u8], arr_len: u64, obj_start: u64) -> i32 {
+    if obj_start >= arr_len || obj_start >= arr.len() || arr[obj_start] != 123 {
+        return -1
+    }
+    let p: u64 = obj_start
+    let depth: i32 = 0
+    let in_str: bool = false
+    while p < arr_len && p < arr.len() {
+        let ch: u8 = arr[p]
+        if in_str {
+            if ch == 92 && p + 1 < arr_len {
+                p = p + 2
+                continue
+            }
+            if ch == 34 {
+                in_str = false
+            }
+            p = p + 1
+            continue
+        }
+        if ch == 34 {
+            in_str = true
+        } else if ch == 123 {
+            depth = depth + 1
+        } else if ch == 125 {
+            depth = depth - 1
+            if depth == 0 {
+                return (p + 1).to_i32()
+            }
+        }
+        p = p + 1
+    }
+    -1
+}
+
+// Extract URL query parameter `key` from `a=1&b=2` (URL-decodes `%XX` and `+`).
+// Returns decoded byte length >= 0 if present, or -1 if absent.
+pub fn query_get_param(query: [u8], qlen: u64, key: [u8], mut out: [u8]) -> i32 {
+    let klen: u64 = key.len()
+    let p: u64 = 0
+    while p < qlen && p < query.len() {
+        let seg_start: u64 = p
+        let eq_pos: i32 = -1
+        while p < qlen && query[p] != 38 {
+            if query[p] == 61 && eq_pos < 0 {
+                eq_pos = p.to_i32()
+            }
+            p = p + 1
+        }
+        let seg_end: u64 = p
+        if p < qlen && query[p] == 38 {
+            p = p + 1
+        }
+        if eq_pos >= 0 {
+            let eq_u: u64 = eq_pos.to_u64()
+            if eq_u - seg_start == klen {
+                let matched: bool = true
+                let k: u64 = 0
+                while k < klen {
+                    if query[seg_start + k] != key[k] {
+                        matched = false
+                        break
+                    }
+                    k = k + 1
+                }
+                if matched {
+                    let v: u64 = eq_u + 1
+                    let w: u64 = 0
+                    while v < seg_end && w < out.len() {
+                        let ch: u8 = query[v]
+                        if ch == 43 {
+                            out[w] = 32
+                            w = w + 1
+                            v = v + 1
+                        } else if ch == 37 && v + 2 < seg_end {
+                            let hi = hex_nibble(query[v + 1])
+                            let lo = hex_nibble(query[v + 2])
+                            if hi >= 0 && lo >= 0 {
+                                out[w] = (hi * 16 + lo).to_u8()
+                                w = w + 1
+                                v = v + 3
+                            } else {
+                                out[w] = ch
+                                w = w + 1
+                                v = v + 1
+                            }
+                        } else {
+                            out[w] = ch
+                            w = w + 1
+                            v = v + 1
+                        }
+                    }
+                    return w.to_i32()
+                }
+            }
+        }
+    }
+    -1
+}
+
+// Convert article title to URL-safe lowercase ASCII slug (max 80 bytes).
+pub fn slugify_title(title: [u8], tlen: u64, mut out: [u8]) -> u64 {
+    let i: u64 = 0
+    let w: u64 = 0
+    let prev_dash: bool = true
+    let limit: u64 = if out.len() < 80 { out.len() } else { 80 }
+    while i < tlen && i < title.len() && w < limit {
+        let ch: u8 = title[i]
+        if ch >= 65 && ch <= 90 {
+            out[w] = ch + 32
+            w = w + 1
+            prev_dash = false
+        } else if (ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57) {
+            out[w] = ch
+            w = w + 1
+            prev_dash = false
+        } else if !prev_dash {
+            out[w] = 45
+            w = w + 1
+            prev_dash = true
+        }
+        i = i + 1
+    }
+    while w > 0 && out[w - 1] == 45 {
+        w = w - 1
+    }
+    if w == 0 {
+        return append_lit(mut out, 0, b"article")
+    }
+    w
+}
+
 test "json_get_field distinguishes string, empty string, null, and missing" {
     let doc = b"{\"user\":{\"username\":\"alice\",\"bio\":\"\",\"image\":null}}"
     let out: [u8; 64] = [0; 64]
@@ -342,4 +667,29 @@ test "extract_path_param parses profile and follow segments cleanly" {
     let n4 = extract_path_param(b"/api/profiles/a%20b/follow", 26, b"/api/profiles/", b"/follow", mut out)
     assert n4 == 3
     assert eq_prefix(out, n4, b"a b")
+}
+
+test "json_get_str_array, query_get_param, and slugify_title work cleanly" {
+    let doc = b"{\"article\":{\"tagList\":[\"d_1\", \"t_1\"],\"n\":42}}"
+    let arr: [u8; 64] = [0; 64]
+    let alen = json_get_str_array(doc, doc.len(), b"tagList", mut arr)
+    assert alen == 13
+    assert eq_prefix(arr, alen, b"[\"d_1\",\"t_1\"]")
+    assert json_get_i64(doc, doc.len(), b"n") == 42
+
+    let doc_null = b"{\"article\":{\"tagList\":null}}"
+    assert json_get_str_array(doc_null, doc_null.len(), b"tagList", mut arr) == -1
+    assert json_get_str_array(doc_null, doc_null.len(), b"other", mut arr) == -2
+
+    let qv: [u8; 64] = [0; 64]
+    let q = b"author=art_1&limit=10&offset=5"
+    let n_auth = query_get_param(q, q.len(), b"author", mut qv)
+    assert n_auth == 5
+    assert eq_prefix(qv, n_auth, b"art_1")
+    let n_lim = query_get_param(q, q.len(), b"limit", mut qv)
+    assert parse_u64_dec(qv, n_lim.to_u64()) == 10
+
+    let sl: [u8; 64] = [0; 64]
+    let slen = slugify_title(b"Test Article 123!", 17, mut sl)
+    assert eq_prefix(sl, slen.to_i32(), b"test-article-123")
 }

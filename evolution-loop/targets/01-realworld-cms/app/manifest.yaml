@@ -26,11 +26,35 @@ capabilities:
       - method: DELETE
         path: "/api/profiles/{username}/follow"
         auth: required
-    max_request_bytes: 8192
-    max_response_bytes: 8192
+      - method: GET
+        path: "/api/articles"
+        auth: optional
+      - method: POST
+        path: "/api/articles"
+        auth: required
+      - method: GET
+        path: "/api/articles/feed"
+        auth: required
+      - method: GET
+        path: "/api/articles/{slug}"
+        auth: optional
+      - method: PUT
+        path: "/api/articles/{slug}"
+        auth: required
+      - method: DELETE
+        path: "/api/articles/{slug}"
+        auth: required
+      - method: POST
+        path: "/api/articles/{slug}/favorite"
+        auth: required
+      - method: DELETE
+        path: "/api/articles/{slug}/favorite"
+        auth: required
+    max_request_bytes: 16384
+    max_response_bytes: 32768
   data:
     isolation: tenant
-    max_record_bytes: 8192
+    max_record_bytes: 32768
     max_query_limit: 50
     collections:
       - name: users
@@ -41,6 +65,10 @@ capabilities:
         operations: [get, insert, delete, query]
         owner_scoped: true
         filter_fields: [follower_id, followee_id]
+      - name: articles
+        operations: [get, insert, update, delete, query]
+        owner_scoped: true
+        filter_fields: [author_id, tag_list]
   identity:
     read: [subject, roles]
   clock:
@@ -54,6 +82,6 @@ capabilities:
     isolation: tenant
   compute:
     memory_pages: 128
-    fuel: 1000000
-    host_calls: 64
+    fuel: 5000000
+    host_calls: 128
     timeout_ms: 5000

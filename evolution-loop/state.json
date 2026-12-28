@@ -2,7 +2,7 @@
   "version": 1,
   "branch": "iter/oss-driven-primitives",
   "status": "running",
-  "iteration": 5,
+  "iteration": 6,
   "consecutive_failures": 0,
   "active_target": "01-realworld-cms",
   "trigger_tag": "blood-safe-oss-primitive-loop",
@@ -41,9 +41,9 @@
         {
           "id": "S1-04",
           "title": "Articles CRUD + controlled clock (/articles, /articles/{slug})",
-          "status": "pending",
+          "status": "passed",
           "gaps": ["GAP-004", "GAP-005"],
-          "acceptance": "Host provides monotonic/request-scoped clock primitive; articles.hurl, errors_articles.hurl, and errors_authorization.hurl pass 100%."
+          "acceptance": "Host provides controlled clock + route specificity precedence + owner_scoped articles; articles.hurl, errors_articles.hurl, pagination.hurl, and articles 403/malicious-Wasm owner tests pass 100% (full errors_authorization.hurl including comments runs in S1-06)."
         },
         {
           "id": "S1-05",
@@ -57,7 +57,7 @@
           "title": "Comments & Favorites (/articles/{slug}/comments, /favorite)",
           "status": "pending",
           "gaps": ["GAP-004"],
-          "acceptance": "comments.hurl, errors_comments.hurl, and favorites.hurl pass 100%."
+          "acceptance": "comments.hurl, errors_comments.hurl, favorites.hurl, and errors_authorization.hurl pass 100%."
         },
         {
           "id": "S1-07",

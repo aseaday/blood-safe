@@ -57,4 +57,7 @@ python3 "$ROOT/evolution-loop/scripts/hurl_runner.py" \
   "$ROOT/evolution-loop/targets/01-realworld-cms/upstream/hurl/auth.hurl" \
   "$ROOT/evolution-loop/targets/01-realworld-cms/upstream/hurl/errors_auth.hurl" \
   "$ROOT/evolution-loop/targets/01-realworld-cms/upstream/hurl/profiles.hurl" \
-  "$ROOT/evolution-loop/targets/01-realworld-cms/upstream/hurl/errors_profiles.hurl"
+  "$ROOT/evolution-loop/targets/01-realworld-cms/upstream/hurl/errors_profiles.hurl" \
+  "$ROOT/evolution-loop/targets/01-realworld-cms/upstream/hurl/articles.hurl" \
+  "$ROOT/evolution-loop/targets/01-realworld-cms/upstream/hurl/errors_articles.hurl" \
+  "$ROOT/evolution-loop/targets/01-realworld-cms/upstream/hurl/pagination.hurl"

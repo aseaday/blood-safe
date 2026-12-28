@@ -97,3 +97,27 @@
     - `errors_profiles.hurl`：**PASS（6/6 requests）**
 - **未运行项与限制**：本轮未修改内核与底座源码，未在 QEMU 上重跑 Hermit 镜像矩阵。
 - **下一轮（Iteration 6）最小任务**：攻克 `S1-04` — 实现 RealWorld Articles CRUD 与作者所有权授权（`POST /api/articles`、`GET/PUT/DELETE /api/articles/{slug}`，含纯 Blood slug 生成、ISO-8601 UTC 时间戳格式化基于 `Clock.now_ms`、`owner_scoped: true` 的 `articles` 集合），跑通上游未修改 `articles.hurl`、`errors_articles.hurl` 与 `errors_authorization.hurl`（并先检查 `errors_authorization.hurl` 是否依赖评论接口，如依赖则在 `S1-04` 明确拆分或一起闭环）。
+
+## Iteration 6 — 完成 `S1-04`：加固 HTTP 路由特异性防遮蔽 + 纯 Blood 实现 RealWorld Articles CRUD 与分页列表（2026-12-28）
+
+- **目标**：实现 RealWorld Conduit 文章增删改查与按作者/标签/分页列表接口，并在接入 `/api/articles/feed`（`required`）与 `/api/articles/{slug}`（`optional`）共存时消除底座路由匹配顺序依赖，跑通 `articles.hurl`、`errors_articles.hurl` 与 `pagination.hurl`。
+- **核心改动**：
+  - **可信底座安全加固（HTTP 路由特异性优先级）**：
+    - `src/policy.rs`：为 `HttpRoutePolicy` 新增 `literal_segments()`，将 `Manifest::http_route_policy` 由先声明先匹配改为**字面段更多者严格优先**，确保参数路由（如 `/api/articles/{slug}`, `optional`）无论写在清单何处都绝不会遮蔽静态路由（如 `/api/articles/feed`, `required`）而造成鉴权降级。
+    - `docs/05-manifest-spec.md`：同步记录 HTTP 路由特异性优先规则。
+  - **纯 Blood 业务实现**：
+    - `evolution-loop/targets/01-realworld-cms/app/manifest.yaml`：新增 8 条文章相关路由及 `owner_scoped: true` 的 `articles` 集合（`filter_fields: [author_id, tag_list]`），调高请求/响应/记录缓冲至 16–32 KiB 区间（仍低于 64 KiB 硬上限）。
+    - `evolution-loop/targets/01-realworld-cms/app/time.blood`：纯整数算法实现 UTC ISO-8601 时间戳格式化（`YYYY-MM-DDTHH:MM:SS.SSSZ`）与十进制编解码及单测。
+    - `evolution-loop/targets/01-realworld-cms/app/json.blood`：新增 `json_get_i64`、`json_get_str_array`（三态区分数组 / `null` / 缺失 / 非法）、`json_find_obj_start`/`end`、`query_get_param`、`slugify_title` 与单测。
+    - `evolution-loop/targets/01-realworld-cms/app/articles.blood` & `lib.blood`：实现 `POST/GET /api/articles`、`GET/PUT/DELETE /api/articles/{slug}`（含重名标题自动后缀去重 slug、保持 `Clock` 粗粒度前提下的单调 `updated_at_ms`、`PUT` 保留或清空 `tagList` / 拒绝 `null`、列表 9 字段省略 `body` 与单篇 10 字段包含 `body`、宿主 `owner_scoped` `-3` 映射为 `403`）及 `feed`/`favorite` 前置路由。
+  - **安全与契约测试**：
+    - `tests/http_gateway.rs`：新增 `http_route_specificity_prevents_param_route_shadowing_required_auth`（故意把 `{slug}` 写在 `feed` 前，实测未认证 `/api/articles/feed` 在启动 Wasm 前 `401` 拒绝、`/api/articles/other-slug` 允许、`feed` 携令牌允许）与 `conduit_articles_owner_scoped_blocks_malicious_wasm_cross_user_mutation`（恶意 Wasm 替换在 Bob 合法会话下尝试篡改和删除 Alice 的文章，宿主均返回 `-3` 且宿主后端实测原文章标题与记录完好）。
+    - `evolution-loop/targets/01-realworld-cms/run-conformance.sh`：追加上游未修改 `articles.hurl`、`errors_articles.hurl`、`pagination.hurl`。
+- **受影响的信任边界与不变量**：
+  - 保持 `I01–I07` 与 `F01–F04` 零退化；通过路由特异性优先级消除一类潜在的“清单顺序导致的鉴权降级”风险；`articles` 集合由宿主强制 `owner_scoped: true`，恶意 Wasm 替换亦无法跨用户改删文章。
+- **验证命令与结果**：
+  - `cargo fmt && ./evolution-loop/scripts/loop-check.sh && cargo check --locked --no-default-features --lib`：**ALL CHECKS PASSED**（含 8/8 Blood 单测、`orders`/`compute`/`commerce` 回归、全量 Rust 测试与 `--no-default-features` 检查）
+  - 上游未修改 Hurl 契约套件（累计 **7/13 套件、100/100 请求** 100% 通过，SQLite 持久化）：
+    - `auth.hurl`（20）、`errors_auth.hurl`（23）、`profiles.hurl`（7）、`errors_profiles.hurl`（6）、`articles.hurl`（17）、`errors_articles.hurl`（20）、`pagination.hurl`（7）— 全部 **PASS**。
+- **未运行项与限制**：`errors_authorization.hurl` 同时包含文章与评论 403 测试，因此完整文件验收放在 `S1-06`（文章部分 403 与恶意 Wasm 所有权隔离已在本轮 Rust 测试中端到端验证）；未在 QEMU 重跑 Hermit 启动矩阵。
+- **下一轮（Iteration 7）最小任务**：攻克 `S1-05` — 用纯 Blood 实现真实 `GET /api/articles/feed`（按当前用户关注列表聚合最新文章并支持分页）与 `GET /api/tags`（从真实持久化文章中汇总去重标签列表），跑通上游未修改 `feed.hurl`、`pagination.hurl` 与 `tags.hurl` 100%。

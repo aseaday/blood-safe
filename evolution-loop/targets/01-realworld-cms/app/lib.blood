@@ -59,6 +59,59 @@ pub fn handle() -> i32 needs { Http, Data, Identity, Clock, Secret } {
         }
     }
 
+    if eq_prefix(method_buf, mlen, b"GET") && eq_prefix(path_buf, plen, b"/api/articles") {
+        let qbuf: [u8; 1024] = [0; 1024]
+        let qlen = Http.query(mut qbuf)
+        let qlen_u: u64 = if qlen > 0 { qlen.to_u64() } else { 0 }
+        return handle_list_articles(qbuf, qlen_u)
+    }
+
+    if eq_prefix(method_buf, mlen, b"POST") && eq_prefix(path_buf, plen, b"/api/articles") {
+        let body: [u8; 8192] = [0; 8192]
+        let blen = Http.body(mut body)
+        let blen_u: u64 = if blen > 0 { blen.to_u64() } else { 0 }
+        return handle_create_article(body, blen_u)
+    }
+
+    if eq_prefix(method_buf, mlen, b"GET") && eq_prefix(path_buf, plen, b"/api/articles/feed") {
+        let qbuf: [u8; 1024] = [0; 1024]
+        let qlen = Http.query(mut qbuf)
+        let qlen_u: u64 = if qlen > 0 { qlen.to_u64() } else { 0 }
+        return handle_articles_feed(qbuf, qlen_u)
+    }
+
+    let slug_buf: [u8; 128] = [0; 128]
+    if eq_prefix(method_buf, mlen, b"GET") {
+        let slen = extract_path_param(path_buf, plen, b"/api/articles/", b"", mut slug_buf)
+        if slen > 0 {
+            return handle_get_article(slug_buf, slen.to_u64())
+        }
+    }
+
+    if eq_prefix(method_buf, mlen, b"PUT") {
+        let slen = extract_path_param(path_buf, plen, b"/api/articles/", b"", mut slug_buf)
+        if slen > 0 {
+            let body: [u8; 8192] = [0; 8192]
+            let blen = Http.body(mut body)
+            let blen_u: u64 = if blen > 0 { blen.to_u64() } else { 0 }
+            return handle_update_article(slug_buf, slen.to_u64(), body, blen_u)
+        }
+    }
+
+    if eq_prefix(method_buf, mlen, b"DELETE") {
+        let slen = extract_path_param(path_buf, plen, b"/api/articles/", b"", mut slug_buf)
+        if slen > 0 {
+            return handle_delete_article(slug_buf, slen.to_u64())
+        }
+    }
+
+    if eq_prefix(method_buf, mlen, b"POST") || eq_prefix(method_buf, mlen, b"DELETE") {
+        let slen = extract_path_param(path_buf, plen, b"/api/articles/", b"/favorite", mut slug_buf)
+        if slen > 0 {
+            return handle_favorite_missing_check(slug_buf, slen.to_u64())
+        }
+    }
+
     let _ = Http.respond(404, b"{\"errors\":{\"body\":[\"not found\"]}}")
     0
 }

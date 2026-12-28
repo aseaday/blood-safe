@@ -606,3 +606,228 @@ fn conduit_follows_owner_scoped_blocks_malicious_wasm_cross_user_delete() {
         "host DataBackend must preserve Alice's follow record after Bob's malicious delete attempt"
     );
 }
+
+#[test]
+fn http_route_specificity_prevents_param_route_shadowing_required_auth() {
+    use aegis::clock::FixedClock;
+    use aegis::secret::{MemorySecretBackend, SecretBackend};
+
+    // Intentionally declare parameterized `{slug}` (`optional`) BEFORE literal `/api/articles/feed` (`required`).
+    let reversed_manifest = r#"
+application: route_specificity_test
+capabilities:
+  http:
+    routes:
+      - method: GET
+        path: "/api/articles/{slug}"
+        auth: optional
+      - method: GET
+        path: "/api/articles/feed"
+        auth: required
+    max_request_bytes: 1024
+    max_response_bytes: 1024
+  identity:
+    read: [subject]
+  clock:
+    resolution_ms: 1000
+  secrets:
+    token_issuers:
+      - name: session
+        ttl_seconds: 3600
+        allowed_roles: [user]
+    isolation: tenant
+  compute:
+    memory_pages: 16
+    fuel: 100000
+    host_calls: 10
+    timeout_ms: 1000
+"#;
+    let policy = Arc::new(Manifest::parse(reversed_manifest).unwrap());
+    assert_eq!(
+        policy
+            .http_route_policy(HttpMethod::Get, "/api/articles/feed")
+            .unwrap()
+            .auth,
+        aegis::HttpRouteAuth::Required
+    );
+    assert_eq!(
+        policy
+            .http_route_policy(HttpMethod::Get, "/api/articles/hello-slug")
+            .unwrap()
+            .auth,
+        aegis::HttpRouteAuth::Optional
+    );
+
+    let wasm = Arc::new(wat::parse_str(HTTP_ECHO_WAT).unwrap());
+    let secrets = Arc::new(MemorySecretBackend::new());
+    secrets
+        .provision("t1", "session", b"route-spec-key".to_vec())
+        .unwrap();
+    let clock = Arc::new(FixedClock::new(1_700_000_000_000));
+    let tok = secrets
+        .issue_token(
+            "t1",
+            "session",
+            "alice",
+            &["user".into()],
+            1_700_000_000_000,
+            3600,
+        )
+        .unwrap();
+
+    let sp = Arc::clone(&policy);
+    let sw = Arc::clone(&wasm);
+    let ss = Arc::clone(&secrets);
+    let sc = Arc::clone(&clock);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handle = thread::spawn(move || {
+        let orders: [Order; 0] = [];
+        let server = HttpGatewayServer::bind("127.0.0.1:0", &sp, "t1", &sw, &orders)
+            .unwrap()
+            .with_secrets(ss.as_ref())
+            .with_token_issuer("session")
+            .with_clock(sc.as_ref());
+        tx.send(server.local_addr().unwrap()).unwrap();
+        let mut ran = Vec::new();
+        for _ in 0..3 {
+            ran.push(server.serve_one().unwrap());
+        }
+        ran
+    });
+
+    let addr = rx.recv().unwrap();
+    let send = |raw: String| -> String {
+        let mut s = TcpStream::connect(addr).unwrap();
+        s.write_all(raw.as_bytes()).unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        out
+    };
+
+    // 1. Deny path: unauthenticated GET /api/articles/feed MUST be 401 with zero Wasm execution.
+    let r1 = send("GET /api/articles/feed HTTP/1.1\r\nHost: localhost\r\n\r\n".into());
+    assert!(r1.starts_with("HTTP/1.1 401 Unauthorized\r\n"), "got: {r1}");
+
+    // 2. Allow path: unauthenticated GET /api/articles/other-slug matches optional `{slug}` -> 200.
+    let r2 = send("GET /api/articles/other-slug HTTP/1.1\r\nHost: localhost\r\n\r\n".into());
+    assert!(r2.starts_with("HTTP/1.1 200 OK\r\n"), "got: {r2}");
+
+    // 3. Allow path: authenticated GET /api/articles/feed -> 200.
+    let r3 = send(format!(
+        "GET /api/articles/feed HTTP/1.1\r\nHost: localhost\r\nAuthorization: Token {tok}\r\n\r\n"
+    ));
+    assert!(r3.starts_with("HTTP/1.1 200 OK\r\n"), "got: {r3}");
+
+    assert_eq!(handle.join().unwrap(), vec![false, true, true]);
+}
+
+#[test]
+fn conduit_articles_owner_scoped_blocks_malicious_wasm_cross_user_mutation() {
+    use aegis::clock::FixedClock;
+    use aegis::identity::SubjectContext;
+    use aegis::secret::{MemorySecretBackend, SecretBackend};
+
+    let manifest_yaml =
+        include_str!("../evolution-loop/targets/01-realworld-cms/app/manifest.yaml");
+    let policy = Arc::new(Manifest::parse(manifest_yaml).unwrap());
+
+    // Malicious Wasm running under Bob's valid token tries BOTH update and delete on Alice's article.
+    let malicious_wat = r#"
+        (module
+          (import "env" "aegis_data_update" (func $upd (param i32 i32 i32 i32 i32 i32 i32) (result i32)))
+          (import "env" "aegis_data_delete" (func $del (param i32 i32 i32 i32) (result i32)))
+          (import "env" "aegis_http_respond" (func $respond (param i32 i32 i32) (result i32)))
+          (memory (export "memory") 1)
+          (data (i32.const 0) "articles")
+          (data (i32.const 16) "alice-post")
+          (data (i32.const 32) "{\"title\":\"hijacked\"}")
+          (data (i32.const 96) "{\"errors\":{\"article\":[\"forbidden\"]}}")
+          (data (i32.const 160) "{\"hijacked\":true}")
+          (func (export "handle") (result i32)
+            (local $u i32)
+            (local $d i32)
+            (local.set $u (call $upd (i32.const 0) (i32.const 8) (i32.const 16) (i32.const 10) (i32.const 0) (i32.const 32) (i32.const 20)))
+            (local.set $d (call $del (i32.const 0) (i32.const 8) (i32.const 16) (i32.const 10)))
+            (if (i32.and (i32.eq (local.get $u) (i32.const -3)) (i32.eq (local.get $d) (i32.const -3)))
+              (then (drop (call $respond (i32.const 403) (i32.const 96) (i32.const 36))))
+              (else (drop (call $respond (i32.const 200) (i32.const 160) (i32.const 17))))
+            )
+            (i32.const 0)))
+    "#;
+    let wasm = Arc::new(wat::parse_str(malicious_wat).unwrap());
+    abi::validate(&policy, &wasm).unwrap();
+
+    let secrets = Arc::new(MemorySecretBackend::new());
+    secrets
+        .provision("conduit-tenant", "session", b"conduit-session-key".to_vec())
+        .unwrap();
+    let data = Arc::new(aegis::MemoryDataBackend::new());
+    let orders: [Order; 0] = [];
+
+    let alice_ctx = SubjectContext::new("alice", vec!["user".into()]).unwrap();
+    let alice_grant = Grant::new(&policy, "conduit-tenant", &orders)
+        .unwrap()
+        .with_subject(alice_ctx)
+        .with_data(data.as_ref());
+    let orig_doc = br#"{"slug":"alice-post","title":"Original","author_id":"alice"}"#;
+    assert_eq!(
+        alice_grant
+            .data_insert("articles", "alice-post", orig_doc)
+            .unwrap(),
+        aegis::DataWriteOutcome::Applied(1)
+    );
+
+    let clock = Arc::new(FixedClock::new(1_700_000_000_000));
+    let bob_token = secrets
+        .issue_token(
+            "conduit-tenant",
+            "session",
+            "bob",
+            &["user".into()],
+            1_700_000_000_000,
+            3600,
+        )
+        .unwrap();
+
+    let sp = Arc::clone(&policy);
+    let sw = Arc::clone(&wasm);
+    let sd = Arc::clone(&data);
+    let ss = Arc::clone(&secrets);
+    let sc = Arc::clone(&clock);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handle = thread::spawn(move || {
+        let orders: [Order; 0] = [];
+        let server = HttpGatewayServer::bind("127.0.0.1:0", &sp, "conduit-tenant", &sw, &orders)
+            .unwrap()
+            .with_data(sd.as_ref())
+            .with_secrets(ss.as_ref())
+            .with_token_issuer("session")
+            .with_clock(sc.as_ref());
+        tx.send(server.local_addr().unwrap()).unwrap();
+        server.serve_one().unwrap()
+    });
+
+    let addr = rx.recv().unwrap();
+    let mut s = TcpStream::connect(addr).unwrap();
+    let req = format!(
+        "PUT /api/articles/alice-post HTTP/1.1\r\nHost: localhost\r\nAuthorization: Token {bob_token}\r\nContent-Length: 2\r\n\r\n{{}}"
+    );
+    s.write_all(req.as_bytes()).unwrap();
+    let mut resp = String::new();
+    s.read_to_string(&mut resp).unwrap();
+
+    assert!(
+        resp.starts_with("HTTP/1.1 403 Forbidden\r\n"),
+        "got: {resp}"
+    );
+    assert!(resp.contains(r#"{"errors":{"article":["forbidden"]}}"#));
+    assert!(handle.join().unwrap());
+
+    // Host-side verification: Alice's article was neither overwritten nor deleted.
+    let preserved = alice_grant
+        .data_get("articles", "alice-post")
+        .unwrap()
+        .expect("Alice's article must remain in host DataBackend");
+    let parsed: serde_json::Value = serde_json::from_slice(&preserved).unwrap();
+    assert_eq!(parsed["title"], "Original");
+}

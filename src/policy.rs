@@ -364,6 +364,16 @@ impl HttpRoutePolicy {
         }
         true
     }
+
+    /// Number of non-parameter literal segments in the route pattern.
+    /// Higher specificity routes (e.g. `/api/articles/feed`) always win over parameterized
+    /// routes (e.g. `/api/articles/{slug}`), preventing order-dependent auth downgrade.
+    pub fn literal_segments(&self) -> usize {
+        self.path
+            .split('/')
+            .filter(|seg| !(seg.starts_with('{') && seg.ends_with('}') && seg.len() > 2))
+            .count()
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -596,10 +606,16 @@ impl Manifest {
         &self.http.routes
     }
     pub fn http_route_policy(&self, method: HttpMethod, path: &str) -> Option<&HttpRoutePolicy> {
-        self.http
-            .routes
-            .iter()
-            .find(|route| route.matches(method, path))
+        let mut best: Option<(&HttpRoutePolicy, usize)> = None;
+        for route in &self.http.routes {
+            if route.matches(method, path) {
+                let spec = route.literal_segments();
+                if best.is_none_or(|(_, best_spec)| spec > best_spec) {
+                    best = Some((route, spec));
+                }
+            }
+        }
+        best.map(|(route, _)| route)
     }
     pub fn http_allows(&self, method: HttpMethod, path: &str) -> bool {
         self.http_route_policy(method, path).is_some()
