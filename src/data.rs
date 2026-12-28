@@ -93,6 +93,40 @@ pub fn parse_json_object(raw: &[u8], max_bytes: usize) -> Result<Value> {
     Ok(value)
 }
 
+/// Project a single JSON object to only the whitelisted top-level fields (ADR 0011).
+pub fn project_json_object(value: Value, allowed_fields: &[String]) -> Result<Value> {
+    let Value::Object(map) = value else {
+        anyhow::bail!("stored record is not a JSON object");
+    };
+    let mut projected = serde_json::Map::new();
+    for (k, v) in map {
+        if allowed_fields.iter().any(|f| f == &k) {
+            projected.insert(k, v);
+        }
+    }
+    Ok(Value::Object(projected))
+}
+
+/// Project serialized JSON object bytes to only the whitelisted top-level fields.
+pub fn project_json_object_bytes(raw: &[u8], allowed_fields: &[String]) -> Result<Vec<u8>> {
+    let val: Value = serde_json::from_slice(raw)?;
+    let projected = project_json_object(val, allowed_fields)?;
+    Ok(serde_json::to_vec(&projected)?)
+}
+
+/// Project serialized JSON array of object bytes to only the whitelisted top-level fields.
+pub fn project_json_array_bytes(raw: &[u8], allowed_fields: &[String]) -> Result<Vec<u8>> {
+    let val: Value = serde_json::from_slice(raw)?;
+    let Value::Array(items) = val else {
+        anyhow::bail!("query result is not a JSON array");
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        out.push(project_json_object(item, allowed_fields)?);
+    }
+    Ok(serde_json::to_vec(&Value::Array(out))?)
+}
+
 /// Parse `k1=v1&k2=v2` filter string and verify every field is in the collection's allowlist.
 pub fn parse_filter(raw: &str, allowed_fields: &[String]) -> Result<Vec<(String, String)>> {
     ensure!(raw.len() <= MAX_FILTER_BYTES, "query filter too large");

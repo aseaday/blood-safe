@@ -1,0 +1,77 @@
+application: ghost_cms
+capabilities:
+  http:
+    routes:
+      - method: GET
+        path: "/ghost/api/content/posts"
+        auth: public
+      - method: GET
+        path: "/ghost/api/content/posts/slug/{slug}"
+        auth: public
+      - method: GET
+        path: "/ghost/api/content/tags"
+        auth: public
+      - method: GET
+        path: "/ghost/api/admin/posts"
+        auth: required
+        required_roles: [admin, editor]
+      - method: POST
+        path: "/ghost/api/admin/posts"
+        auth: required
+        required_roles: [admin, editor]
+      - method: GET
+        path: "/ghost/api/admin/posts/{id}"
+        auth: required
+        required_roles: [admin, editor]
+      - method: PUT
+        path: "/ghost/api/admin/posts/{id}"
+        auth: required
+        required_roles: [admin, editor]
+      - method: DELETE
+        path: "/ghost/api/admin/posts/{id}"
+        auth: required
+        required_roles: [admin, editor]
+      - method: GET
+        path: "/ghost/api/admin/members"
+        auth: required
+        required_roles: [admin]
+      - method: POST
+        path: "/ghost/api/admin/members"
+        auth: required
+        required_roles: [admin]
+    max_request_bytes: 16384
+    max_response_bytes: 32768
+  data:
+    isolation: tenant
+    max_record_bytes: 32768
+    max_query_limit: 50
+    collections:
+      - name: draft_posts
+        operations: [get, insert, update, delete, query]
+        allowed_roles: [admin, editor]
+        unique_fields: [slug]
+        filter_fields: [slug, status]
+      - name: members
+        operations: [get, insert, query]
+        allowed_roles: [admin]
+        unique_fields: [email]
+        filter_fields: [email]
+      - name: published_posts
+        operations: [get, query]
+        filter_fields: [slug]
+        readable_fields: [id, slug, title, html, tags, published_at]
+  identity:
+    read: [subject, roles]
+  clock:
+    resolution_ms: 1000
+  secrets:
+    token_issuers:
+      - name: session
+        ttl_seconds: 3600
+        allowed_roles: [admin, editor, member]
+    isolation: tenant
+  compute:
+    memory_pages: 128
+    fuel: 5000000
+    host_calls: 128
+    timeout_ms: 5000

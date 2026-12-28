@@ -179,3 +179,25 @@
   - `./evolution-loop/scripts/loop-check.sh`：**ALL CHECKS PASSED**（`cargo fmt`、`clippy -D warnings`、全量 `cargo test --locked`、Hermit fmt、`orders`/`compute`/`commerce` 回归 + Target 1 全量 13/13 Hurl 套件）。
 - **未运行项与限制**：Target 2 业务与新原语尚未实现（从下一轮起逐个攻克 `GAP-009` -> `GAP-006` -> `GAP-007`）。
 - **下一轮（Iteration 10）最小任务**：攻克 **`GAP-009` + `S2-02`** — 设计并落地 **ADR 0011（宿主强制 RBAC 门禁与 Data 字段级读投影）**：扩展 `capabilities.http.routes[].required_roles`（网关在启动 Wasm 前直接 `403 {"errors":{"role":["forbidden"]}}`）、`capabilities.data.collections[].allowed_roles` 与 `readable_fields`（宿主在将记录写入 Wasm 线性内存前强制剥离私密字段），补齐允许/拒绝/恶意 Wasm 替换三类宿主实测用例与 Hermit Builder 检查，并用纯 Blood 实现 Ghost Core `S2-02` 跑通 `01_rbac_and_draft_isolation.hurl`！
+
+## Iteration 10 — 攻克 `GAP-009` + 完成 `S2-02`：宿主强制 RBAC 门禁、Data 字段级读投影（ADR 0011）与 Ghost Core 首个 Blood 切片（2026-12-28）
+
+- **目标**：解决由 `TryGhost/Ghost` Admin API vs Public Content API 驱动的 `GAP-009`，在可信宿主落地 HTTP 路由角色门禁、Data 集合角色门禁与字段级读白名单投影（含反过滤侧信道约束），并用纯 Blood 实现 Ghost Core `S2-02` 跑通冻结契约 `01_rbac_and_draft_isolation.hurl`。
+- **核心改动**：
+  - **决策与契约文档**：`docs/adr/0011-host-rbac-and-field-projection.md`、`docs/adr/README.md`、`docs/05-manifest-spec.md`。
+  - **Aegis 原语演进（零 ABI 破坏）**：
+    - `src/policy.rs`：扩展 `HttpRoutePolicy.required_roles`（解析期强制 `auth: required`）与 `DataCollectionPolicy.{allowed_roles, readable_fields}`（解析期强制反侧信道约束：`readable_fields` 非空时 `filter_fields` 必须为其子集）。
+    - `src/http.rs` & `src/lib.rs`：`HttpGatewayServer::serve_one()` 与直调 `Grant::handle_http()` 均在启动 Wasm 前校验 `required_roles`，未命中角色直接返回 `403 {"errors":{"role":["forbidden"]}}` 且 0 次 Wasm 执行。
+    - `src/data.rs` & `src/grant.rs`：新增 `project_json_object_bytes` / `project_json_array_bytes`；`Grant::data_{get,insert,update,delete,query}` 在进入后端前校验 `allows_subject()`（拒绝时后端访问计数为 0）；`data_get` / `data_query` 在写回 Wasm 线性内存前剥离所有不在 `readable_fields` 内的私密字段。
+  - **安全测试（允许 + 拒绝 + 恶意 Wasm 替换，宿主侧观测）**：
+    - `tests/rbac_projection.rs`（4 项测试）：覆盖清单校验与反侧信道规则、网关 `401`/`403`/`200` 及 0 Wasm 执行、恶意 Wasm 跨角色偷读 `draft_posts`（实测 `MemoryDataBackend::access_count()` 增量 0）、恶意 Wasm 原始转储 `published_posts` 实测私密字段 `internal_notes`/`mobiledoc` 已被宿主彻底剥离。
+  - **Target 2 Ghost CMS Core Blood 实现与契约回归**：
+    - `evolution-loop/targets/02-ghost-cms-core/app/`（`manifest.yaml`、`aegis.blood`、`package.blood`、`util.blood`、`lib.blood`）
+    - `examples/ghost_gateway.rs` & `evolution-loop/targets/02-ghost-cms-core/run-conformance.sh`（自动接入 `loop-check.sh` 回归）。
+- **受影响的信任边界与不变量**：
+  - 保持 `I01–I07` 与 `F01–F04` 零退化，ABI v1/v2/v3 全量向后兼容；Hermit Builder 继续显式拒绝 `capabilities.http`/`data`。
+  - 新增宿主防线：即使替换成任意恶意 Wasm，低权/匿名会话也无法触发管理员路由或触达 `draft_posts`/`members` 后端，且 `readable_fields` 在宿主侧物理裁剪掉隐藏字段。
+- **验证命令与结果**：
+  - `cargo fmt && ./evolution-loop/scripts/loop-check.sh && cargo check --locked --no-default-features --lib`：**ALL CHECKS PASSED**（含 `tests/rbac_projection.rs` 4/4、全量 Rust 测试、`orders`/`compute`/`commerce` 回归、Target 1 全量 13/13 Hurl 套件、`ghost_cms` 2/2 Blood 单测及 Target 2 `01_rbac_and_draft_isolation.hurl` 9/9 请求通过）。
+- **未运行项与限制**：未在 QEMU 重跑 Hermit 镜像矩阵（Hermit Builder 已对 `capabilities.http`/`data` 显式拒绝）。
+- **下一轮（Iteration 11）最小任务**：攻克 **`GAP-006` + `S2-03` + `S2-05`**（或先攻克 `GAP-006` 宿主受控信息流降级原语 ADR 0012 并打通 `S2-03` 草稿发布 `02_declassify_publish.hurl`，随后在 `S2-05` 串联 `Network` Webhook 污点门禁）— 设计并落地 `capabilities.flow.declassifications` 与 `aegis_data_declassify` 原语，确保只有经宿主字段白名单投影并降级的记录才能写入 `published_posts` 并获得 `FlowSource::Declassified` 标签。

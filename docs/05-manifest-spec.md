@@ -39,11 +39,11 @@ kernel:
 | database.resources | 列表，唯一支持的枚举值是 orders | 对象存在时必填 |
 | database.operations | 列表，唯一支持的枚举值是 read | 对象存在时必填 |
 | database.isolation | 枚举 tenant | 对象存在时必填 |
-| capabilities.data | 可选对象（ADR 0010），含 `isolation: tenant`、`collections`（1–64 项 `{name, operations, unique_fields?, filter_fields?, owner_scoped?}`）、可选 `max_record_bytes`（1–65536，默认 16384）与 `max_query_limit`（1–100，默认 50） | 禁用 |
+| capabilities.data | 可选对象（ADR 0010 / 0011），含 `isolation: tenant`、`collections`（1–64 项 `{name, operations, unique_fields?, filter_fields?, owner_scoped?, allowed_roles?, readable_fields?}`；当 `readable_fields` 非空时宿主仅向 Wasm 返回白名单字段且要求 `filter_fields` 为其子集）、可选 `max_record_bytes`（1–65536，默认 16384）与 `max_query_limit`（1–100，默认 50） | 禁用 |
 | capabilities.secrets | 可选对象，含 `isolation: tenant` 与可选 `operations`（MAC 操作名）、`password_auth`（布尔值）、`token_issuers`（`{name, ttl_seconds, allowed_roles}` 角色受限签发者列表） | 禁用 |
 | capabilities.network | 可选对象，含 `max_calls`（0–1000）与 `operations` 目录项（`name`、`recipient`、`destination`、`operation`、`purpose`、`max_response_bytes`、`allow_sources`） | 禁用 |
 | capabilities.storage | 可选对象，含 `operations`（`read`/`write`/`delete`）、`isolation: tenant`、`max_bytes`（1–16 MiB）与可选 `max_object_bytes`（1–4096，默认 `min(max_bytes, 4096)`） | 禁用 |
-| capabilities.http | 可选对象（ABI v3），含 `routes`（1–128 条 `{method, path, auth?}` 白名单，`auth` 可选 `public`/`optional`/`required`，默认 `public`；匹配时字面段更多的路由严格优先于 `{param}` 参数路由，与清单书写顺序无关，防止参数路由遮蔽鉴权）、可选 `max_request_bytes` 与 `max_response_bytes`（1–65536，默认 16384） | 禁用 |
+| capabilities.http | 可选对象（ABI v3，ADR 0008 / 0011），含 `routes`（1–128 条 `{method, path, auth?, required_roles?}` 白名单，`auth` 可选 `public`/`optional`/`required`，默认 `public`；声明 `required_roles` 时必须 `auth: required`，网关在启动 Wasm 前拒绝未命中角色；匹配时字面段更多的路由严格优先于 `{param}` 参数路由，与清单书写顺序无关，防止参数路由遮蔽鉴权）、可选 `max_request_bytes` 与 `max_response_bytes`（1–65536，默认 16384） | 禁用 |
 | capabilities.identity | 可选对象，含只读字段列表 `read`（`subject` / `roles`） | 禁用 |
 | capabilities.clock | 可选对象，含粗粒度精度 `resolution_ms`（整数 100–60000，默认 1000） | 禁用 |
 | capabilities.compute | 预算对象 | 拒绝 |

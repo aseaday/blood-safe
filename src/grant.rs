@@ -511,6 +511,10 @@ impl<'a> Grant<'a> {
             .data_collection(collection)
             .ok_or_else(|| anyhow::anyhow!("data collection denied"))?;
         ensure!(col_policy.allows(DataOp::Get), "data.get denied");
+        ensure!(
+            col_policy.allows_subject(self.subject.as_ref()),
+            "data collection role denied"
+        );
         validate_record_id(id)?;
         let backend = self
             .data
@@ -520,13 +524,21 @@ impl<'a> Grant<'a> {
             tenant: self.tenant.to_owned(),
             resource: format!("data:{collection}"),
         });
-        let value = backend.get(self.tenant, collection, id)?;
-        if let Some(ref bytes) = value {
-            ensure!(
-                bytes.len() <= self.policy.data_max_record_bytes(),
-                "stored record exceeds max_record_bytes"
-            );
-        }
+        let value = match backend.get(self.tenant, collection, id)? {
+            Some(raw) => {
+                let bytes = if col_policy.readable_fields.is_empty() {
+                    raw
+                } else {
+                    crate::data::project_json_object_bytes(&raw, &col_policy.readable_fields)?
+                };
+                ensure!(
+                    bytes.len() <= self.policy.data_max_record_bytes(),
+                    "stored record exceeds max_record_bytes"
+                );
+                Some(bytes)
+            }
+            None => None,
+        };
         self.time_left()?;
         Ok(value)
     }
@@ -544,6 +556,10 @@ impl<'a> Grant<'a> {
             .data_collection(collection)
             .ok_or_else(|| anyhow::anyhow!("data collection denied"))?;
         ensure!(col_policy.allows(DataOp::Insert), "data.insert denied");
+        ensure!(
+            col_policy.allows_subject(self.subject.as_ref()),
+            "data collection role denied"
+        );
         validate_record_id(id)?;
         let doc = parse_json_object(raw_doc, self.policy.data_max_record_bytes())?;
         let backend = self
@@ -570,6 +586,10 @@ impl<'a> Grant<'a> {
             .data_collection(collection)
             .ok_or_else(|| anyhow::anyhow!("data collection denied"))?;
         ensure!(col_policy.allows(DataOp::Update), "data.update denied");
+        ensure!(
+            col_policy.allows_subject(self.subject.as_ref()),
+            "data collection role denied"
+        );
         validate_record_id(id)?;
         let doc = parse_json_object(raw_doc, self.policy.data_max_record_bytes())?;
         let backend = self
@@ -597,6 +617,10 @@ impl<'a> Grant<'a> {
             .data_collection(collection)
             .ok_or_else(|| anyhow::anyhow!("data collection denied"))?;
         ensure!(col_policy.allows(DataOp::Delete), "data.delete denied");
+        ensure!(
+            col_policy.allows_subject(self.subject.as_ref()),
+            "data collection role denied"
+        );
         validate_record_id(id)?;
         let backend = self
             .data
@@ -623,6 +647,10 @@ impl<'a> Grant<'a> {
             .ok_or_else(|| anyhow::anyhow!("data collection denied"))?;
         ensure!(col_policy.allows(DataOp::Query), "data.query denied");
         ensure!(
+            col_policy.allows_subject(self.subject.as_ref()),
+            "data collection role denied"
+        );
+        ensure!(
             (1..=self.policy.data_max_query_limit()).contains(&limit),
             "data.query limit out of range"
         );
@@ -635,7 +663,12 @@ impl<'a> Grant<'a> {
             tenant: self.tenant.to_owned(),
             resource: format!("data:{collection}"),
         });
-        let bytes = backend.query(self.tenant, collection, &filters, limit, offset)?;
+        let raw = backend.query(self.tenant, collection, &filters, limit, offset)?;
+        let bytes = if col_policy.readable_fields.is_empty() {
+            raw
+        } else {
+            crate::data::project_json_array_bytes(&raw, &col_policy.readable_fields)?
+        };
         ensure!(
             bytes.len() <= self.policy.data_max_record_bytes(),
             "data.query response exceeds max_record_bytes"

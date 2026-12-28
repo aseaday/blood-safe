@@ -72,6 +72,10 @@ struct RawDataCollection {
     filter_fields: Vec<String>,
     #[serde(default)]
     owner_scoped: bool,
+    #[serde(default)]
+    allowed_roles: Vec<String>,
+    #[serde(default)]
+    readable_fields: Vec<String>,
 }
 
 fn default_data_record_bytes() -> usize {
@@ -100,11 +104,28 @@ pub struct DataCollectionPolicy {
     pub unique_fields: Vec<String>,
     pub filter_fields: Vec<String>,
     pub owner_scoped: bool,
+    pub allowed_roles: Vec<String>,
+    pub readable_fields: Vec<String>,
 }
 
 impl DataCollectionPolicy {
     pub fn allows(&self, op: DataOp) -> bool {
         self.operations.contains(&op)
+    }
+
+    /// Host-enforced collection RBAC check (ADR 0011).
+    /// When `allowed_roles` is empty, any caller is permitted. Otherwise an authenticated
+    /// subject possessing at least one declared role is required.
+    pub fn allows_subject(&self, subject: Option<&crate::identity::SubjectContext>) -> bool {
+        if self.allowed_roles.is_empty() {
+            return true;
+        }
+        let Some(ctx) = subject else {
+            return false;
+        };
+        ctx.roles()
+            .iter()
+            .any(|role| self.allowed_roles.iter().any(|allowed| allowed == role))
     }
 }
 
@@ -320,6 +341,8 @@ struct RawHttpRoute {
     path: String,
     #[serde(default)]
     auth: HttpRouteAuth,
+    #[serde(default)]
+    required_roles: Vec<String>,
 }
 
 fn default_http_io_bytes() -> usize {
@@ -341,6 +364,7 @@ pub struct HttpRoutePolicy {
     pub method: HttpMethod,
     pub path: String,
     pub auth: HttpRouteAuth,
+    pub required_roles: Vec<String>,
 }
 
 impl HttpRoutePolicy {
@@ -373,6 +397,16 @@ impl HttpRoutePolicy {
             .split('/')
             .filter(|seg| !(seg.starts_with('{') && seg.ends_with('}') && seg.len() > 2))
             .count()
+    }
+
+    /// Host-enforced HTTP route RBAC check (ADR 0011).
+    pub fn allows_roles(&self, roles: &[String]) -> bool {
+        if self.required_roles.is_empty() {
+            return true;
+        }
+        roles
+            .iter()
+            .any(|role| self.required_roles.iter().any(|req| req == role))
     }
 }
 
@@ -730,12 +764,47 @@ impl Manifest {
                         filter_fields.push(field);
                     }
                 }
+                ensure!(
+                    col.allowed_roles.len() <= 16,
+                    "too many data collection allowed_roles"
+                );
+                let mut allowed_roles = Vec::with_capacity(col.allowed_roles.len());
+                for role in col.allowed_roles {
+                    ensure!(
+                        crate::identity::valid_role_name(&role),
+                        "invalid data collection role name"
+                    );
+                    if !allowed_roles.contains(&role) {
+                        allowed_roles.push(role);
+                    }
+                }
+                ensure!(
+                    col.readable_fields.len() <= 64,
+                    "too many data collection readable_fields"
+                );
+                let mut readable_fields = Vec::with_capacity(col.readable_fields.len());
+                for field in col.readable_fields {
+                    ensure!(valid_identifier(&field), "invalid data readable field name");
+                    if !readable_fields.contains(&field) {
+                        readable_fields.push(field);
+                    }
+                }
+                if !readable_fields.is_empty() {
+                    for ff in &filter_fields {
+                        ensure!(
+                            readable_fields.contains(ff),
+                            "data filter_field must be included in readable_fields"
+                        );
+                    }
+                }
                 data.collections.push(DataCollectionPolicy {
                     name: col.name,
                     operations,
                     unique_fields,
                     filter_fields,
                     owner_scoped: col.owner_scoped,
+                    allowed_roles,
+                    readable_fields,
                 });
             }
             data.max_record_bytes = raw.max_record_bytes;
@@ -895,10 +964,31 @@ impl Manifest {
                     seen.insert((route.method, route.path.clone())),
                     "duplicate http route"
                 );
+                ensure!(
+                    route.required_roles.len() <= 16,
+                    "too many http route required_roles"
+                );
+                if !route.required_roles.is_empty() {
+                    ensure!(
+                        route.auth == HttpRouteAuth::Required,
+                        "http route required_roles requires auth: required"
+                    );
+                }
+                let mut required_roles = Vec::with_capacity(route.required_roles.len());
+                for role in route.required_roles {
+                    ensure!(
+                        crate::identity::valid_role_name(&role),
+                        "invalid http route required role name"
+                    );
+                    if !required_roles.contains(&role) {
+                        required_roles.push(role);
+                    }
+                }
                 http.routes.push(HttpRoutePolicy {
                     method: route.method,
                     path: route.path,
                     auth: route.auth,
+                    required_roles,
                 });
             }
             http.max_request_bytes = raw.max_request_bytes;

@@ -337,10 +337,16 @@ impl Grant<'_> {
             "isolation requires a worker process"
         );
         ensure!(self.policy.uses_http(), "http capability denied");
-        ensure!(
-            self.policy.http_allows(req.method, &req.path),
-            "http route denied"
-        );
+        let route = self
+            .policy
+            .http_route_policy(req.method, &req.path)
+            .ok_or_else(|| anyhow::anyhow!("http route denied"))?;
+        if route.auth == HttpRouteAuth::Required {
+            let ctx = self
+                .subject()
+                .ok_or_else(|| anyhow::anyhow!("http route requires authenticated subject"))?;
+            ensure!(route.allows_roles(ctx.roles()), "http route role denied");
+        }
         ensure!(
             req.body.len() <= self.policy.http_max_request_bytes(),
             "http request body exceeds policy limit"

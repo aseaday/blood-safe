@@ -431,7 +431,17 @@ pub mod gateway {
                                 s.verify_token(self.tenant, issuer, tok, now_ms)
                             });
                         match verified {
-                            Ok(ctx) => subject = Some(ctx),
+                            Ok(ctx) => {
+                                if !route.allows_roles(ctx.roles()) {
+                                    let resp = HttpResponse {
+                                        status: 403,
+                                        body: br#"{"errors":{"role":["forbidden"]}}"#.to_vec(),
+                                    };
+                                    let _ = write_http_response(&mut stream, &resp);
+                                    return Ok(false);
+                                }
+                                subject = Some(ctx);
+                            }
                             Err(_) => {
                                 let resp = HttpResponse {
                                     status: 401,

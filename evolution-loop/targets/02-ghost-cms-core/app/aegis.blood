@@ -1,0 +1,30 @@
+namespace ghost_cms
+
+extern service Data {
+    fn get(col: [u8], id: [u8], mut out: [u8]) -> i32 = "aegis_data_get";
+    fn insert(col: [u8], id: [u8], doc: [u8]) -> i32 = "aegis_data_insert";
+    fn update(col: [u8], id: [u8], expected_ver: i32, doc: [u8]) -> i32 = "aegis_data_update";
+    fn delete(col: [u8], id: [u8]) -> i32 = "aegis_data_delete";
+    fn query(col: [u8], filter: [u8], limit: i32, offset: i32, mut out: [u8]) -> i32 = "aegis_data_query";
+}
+
+extern service Secret {
+    fn token_issue(issuer: [u8], subject: [u8], roles: [u8], mut out: [u8]) -> i32 = "aegis_secret_token_issue";
+}
+
+extern service Http {
+    fn method(mut out: [u8]) -> i32 = "aegis_http_method";
+    fn path(mut out: [u8]) -> i32 = "aegis_http_path";
+    fn query(mut out: [u8]) -> i32 = "aegis_http_query";
+    fn body(mut out: [u8]) -> i32 = "aegis_http_body";
+    fn respond(status: i32, body: [u8]) -> i32 = "aegis_http_respond";
+}
+
+extern service Identity {
+    fn subject(mut out: [u8]) -> i32 = "aegis_identity_subject";
+    fn roles(mut out: [u8]) -> i32 = "aegis_identity_roles";
+}
+
+extern service Clock {
+    fn now_ms() -> i64 = "aegis_clock_now_ms";
+}
