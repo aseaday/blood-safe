@@ -140,6 +140,8 @@ pub mod gateway {
     use crate::clock::{ClockBackend, SystemClock};
     #[cfg(all(feature = "data", not(target_os = "hermit")))]
     use crate::data::DataBackend;
+    #[cfg(feature = "network")]
+    use crate::network::NetworkBackend;
     use crate::policy::{HttpMethod, HttpRouteAuth, MAX_HTTP_IO_BYTES};
     #[cfg(feature = "secrets")]
     use crate::secret::SecretBackend;
@@ -316,6 +318,8 @@ pub mod gateway {
         data: Option<&'a dyn DataBackend>,
         #[cfg(feature = "storage")]
         storage: Option<&'a dyn StorageBackend>,
+        #[cfg(feature = "network")]
+        network: Option<&'a dyn NetworkBackend>,
         #[cfg(feature = "secrets")]
         secrets: Option<&'a dyn SecretBackend>,
         #[cfg(feature = "secrets")]
@@ -348,6 +352,8 @@ pub mod gateway {
                 data: None,
                 #[cfg(feature = "storage")]
                 storage: None,
+                #[cfg(feature = "network")]
+                network: None,
                 #[cfg(feature = "secrets")]
                 secrets: None,
                 #[cfg(feature = "secrets")]
@@ -365,6 +371,12 @@ pub mod gateway {
         #[cfg(feature = "storage")]
         pub fn with_storage(mut self, storage: &'a dyn StorageBackend) -> Self {
             self.storage = Some(storage);
+            self
+        }
+
+        #[cfg(feature = "network")]
+        pub fn with_network(mut self, network: &'a dyn NetworkBackend) -> Self {
+            self.network = Some(network);
             self
         }
 
@@ -530,6 +542,10 @@ pub mod gateway {
             #[cfg(feature = "storage")]
             if let Some(storage) = self.storage {
                 grant = grant.with_storage(storage);
+            }
+            #[cfg(feature = "network")]
+            if let Some(network) = self.network {
+                grant = grant.with_network(network);
             }
             #[cfg(feature = "secrets")]
             if let Some(secrets) = self.secrets {

@@ -535,15 +535,80 @@ pub fn collect_unique_tags_from_posts(posts_json: [u8], plen: u64, mut out: [u8]
     append_lit(mut out, w, b"]")
 }
 
+pub fn json_get_bool(doc: [u8], doc_len: u64, key: [u8]) -> i32 {
+    let klen: u64 = key.len()
+    let i: u64 = 0
+    while i < doc_len && i < doc.len() {
+        if doc[i] == 34 {
+            let end_q: u64 = i + 1
+            let matched: bool = true
+            let k: u64 = 0
+            while end_q < doc_len && end_q < doc.len() {
+                let c: u8 = doc[end_q]
+                if c == 92 && end_q + 1 < doc_len {
+                    matched = false
+                    end_q = end_q + 2
+                    continue
+                }
+                if c == 34 {
+                    break
+                }
+                if k >= klen || c != key[k] {
+                    matched = false
+                }
+                k = k + 1
+                end_q = end_q + 1
+            }
+            if end_q >= doc_len || doc[end_q] != 34 {
+                return -1
+            }
+            let p: u64 = end_q + 1
+            while p < doc_len && is_ws(doc[p]) {
+                p = p + 1
+            }
+            if matched && k == klen && p < doc_len && doc[p] == 58 {
+                p = p + 1
+                while p < doc_len && is_ws(doc[p]) {
+                    p = p + 1
+                }
+                if p + 4 <= doc_len
+                    && doc[p] == 116
+                    && doc[p + 1] == 114
+                    && doc[p + 2] == 117
+                    && doc[p + 3] == 101
+                {
+                    return 1
+                }
+                if p + 5 <= doc_len
+                    && doc[p] == 102
+                    && doc[p + 1] == 97
+                    && doc[p + 2] == 108
+                    && doc[p + 3] == 115
+                    && doc[p + 4] == 101
+                {
+                    return 0
+                }
+                return -1
+            }
+            i = end_q + 1
+            continue
+        }
+        i = i + 1
+    }
+    -1
+}
+
 test "ghost util slugify and json parsing work cleanly" {
     let sl: [u8; 64] = [0; 64]
     let slen = slugify_title(b"Secret Roadmap 42", 17, mut sl)
     assert eq_prefix(sl, slen.to_i32(), b"secret-roadmap-42")
 
-    let doc = b"{\"posts\":[{\"title\":\"Hi\",\"tags\":[\"a\",\"b\"]}]}"
+    let doc = b"{\"posts\":[{\"title\":\"Hi\",\"tags\":[\"a\",\"b\"],\"notify_webhook\":true}]}"
     let out: [u8; 64] = [0; 64]
     assert json_get_field(doc, doc.len(), b"title", mut out) == 2
     assert json_get_str_array(doc, doc.len(), b"tags", mut out) == 9
+    assert json_get_bool(doc, doc.len(), b"notify_webhook") == 1
+    assert json_get_bool(doc, doc.len(), b"missing") == -1
 
     let posts = b"[{\"id\":\"1\",\"tags\":[\"aegis\",\"release-1\"]},{\"id\":\"2\",\"tags\":[\"aegis\",\"aegis-2\"]}]"
     let tags_out: [u8; 128] = [0; 128]

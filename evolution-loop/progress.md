@@ -248,4 +248,25 @@
 - **未运行项与限制**：未在 QEMU 重跑 Hermit 镜像矩阵（Hermit Builder 已对 >4 KiB 存储和 `write_roles` 显式拒绝）；`HttpGatewayServer` 尚未挂载 `NetworkBackend`（将在下一轮 `S2-05` 接入）。
 - **下一轮（Iteration 13）最小任务**：攻克 Target 2 最后一片 **`S2-05`（Publish Webhooks via Network + M1 Flow gate）** — 在 `HttpGatewayServer` 增加 `.with_network(&dyn NetworkBackend)`，为 `ghost_gateway` 挂载受控 Webhook 观测端点（或测试桩），在 Ghost `manifest.yaml` 声明 `network.operations`（`publish_webhook`，`allow_sources: [public, { declassified: publish_post }]`）并在纯 Blood `handle_admin_update_post` 发布后调用 `Network.call("publish_webhook", proj)`，补齐端到端恶意 Wasm 污点外泄 0 出网验证，跑通全部 4/4 Ghost 冻结 Hurl 套件（`01..04`）并将 **Target 2 (`02-ghost-cms-core`) 推进至 `completed`**、切换 `active_target` 至 Target 3 (`03-erp-inventory-invoice`)！
 
+## Iteration 13 — 完成 `S2-05` 与 **Target 2 (`02-ghost-cms-core`) 全量达标**：发布 Webhook M1 信息流闭环并切换至 Target 3 ERP（2026-12-28）
+
+- **目标**：打通 Ghost Core 收官切片 `S2-05`（`04_publish_webhook.hurl`），将受控 `NetworkBackend` 接入 `HttpGatewayServer`，验证只有经 `Data.declassify("publish_post")` 降级且未混入高密污点的发布事件才能经 `Network.call("publish_webhook")` 外发，并在全量 4/4 冻结契约套件通过后正式完成 **Target 2（`TryGhost/Ghost`）**、切换至 **Target 3（`03-erp-inventory-invoice`）**。
+- **核心改动**：
+  - **HTTP 网关扩展**：`src/http.rs` 为 `HttpGatewayServer` 新增 `with_network(&dyn NetworkBackend)` 并在 `serve_one()` 挂载至单请求 `Grant`（零 ABI 破坏、零 Hermit 回归）。
+  - **端到端网关安全测试（允许 + 拒绝 + 恶意 Wasm 替换，宿主侧观测）**：
+    - `tests/declassification.rs` 新增 `http_gateway_delivers_declassified_webhook_and_blocks_member_and_tainted_wasm`（全套件 6/6）：经真实 TCP `HttpGatewayServer::with_network` 验证——普通 `member` 请求在网关层被 `403` 拒收（0 Wasm 执行、0 Webhook）；`admin` 合法发布返回 `200` 且宿主 `MemoryNetworkBackend` 收到恰好 1 次脱敏 Webhook（无 `internal_notes`）；恶意 Wasm 读取 `draft_posts` 后再调用 `declassify` 试图外发被 M1 污点门禁硬阻断（HTTP `500` 且宿主实测 **0 次出网**）。
+  - **Ghost Core `S2-05` 纯 Blood 实现与宿主观测校验**：
+    - `evolution-loop/targets/02-ghost-cms-core/app/{manifest.yaml,aegis.blood,package.blood,util.blood,lib.blood}`：声明 `network.operations[publish_webhook]`（`allow_sources: [public, { declassified: publish_post }]`），重新生成同步 SDK；`util.blood` 新增 `json_get_bool` 及单测；`lib.blood` 的 `handle_admin_update_post` 在 `notify_webhook == true` 时调用 `Network.call("publish_webhook", proj)` 并在响应中返回 `"webhook_dispatched": true`。
+    - `examples/ghost_gateway.rs`：新增 `LoggingWebhookBackend` 挂载至网关并输出 `WEBHOOK_DELIVERED` 宿主观测日志；`run-conformance.sh` 接入全部 4/4 Hurl 套件并在宿主侧断言恰好收到 1 次 `publish_webhook` 且载荷绝不含 `PRIVATE-WEBHOOK-SECRET`/`internal_notes`。
+- **里程碑总结（Target 2 `02-ghost-cms-core` Completed）**：
+  - 在 Iteration 9–13 中以 `TryGhost/Ghost`（锁定上游提交 `9d08eef4b21182f9b7fbfd75eb98a2151222dacc`）驱动沉淀了 **ADR 0011 / 0012 / 0013**：宿主强制 HTTP/Data RBAC 与字段级白名单读投影（含反侧信道过滤校验）、宿主受控信息流降级（`aegis_data_declassify` + `FlowSource::Declassified` 单调污点防洗白）、64 KiB 大对象存储与 `storage.write_roles` 写/删角色门禁，以及 `HttpGatewayServer` 完整 Data/Storage/Network/Secrets/Clock 挂载。全量保持 `I01–I07`、`F01–F04`、ABI v1/v2/v3 向后兼容及 Hermit 显式拒绝。
+- **验证命令与结果**：
+  - `cargo fmt && ./evolution-loop/scripts/loop-check.sh && cargo check --locked --no-default-features --lib && cargo fmt --manifest-path platform/hermit/Cargo.toml --check`：**ALL CHECKS PASSED**
+    - 安全测试：`tests/declassification.rs` 6/6、`tests/large_storage.rs` 4/4、`tests/rbac_projection.rs` 4/4、`aegis-builder` 4/4 及全量 `cargo test --locked`、`orders`/`compute`/`commerce` 全部通过。
+    - Target 1（RealWorld Conduit）：**13/13** 上游未修改 Hurl 套件（157 请求）全绿。
+    - Target 2（Ghost CMS Core）：Blood 单测 2/2 通过，**4/4** 冻结 Hurl 套件（21 请求：`01` 9 + `02` 5 + `03` 5 + `04` 2）+ 宿主 Webhook 0 隐私泄漏断言全绿。
+- **未运行项与限制**：未在 QEMU 重跑 Hermit 镜像矩阵（Hermit Builder 已对全部未实现扩展显式拒绝，且保留 `orders`/`compute`/`commerce` Hermit 构建基线）。
+- **下一轮（Iteration 14）最小任务**：正式启动 **Target 3（`03-erp-inventory-invoice` — `inventree/InvenTree` + `crater-invoice-inc/crater`）** 的 **`S3-01`** — 通过 `gh api` 拉取 `inventree/InvenTree`（库存/零件/库位/采购与销售单）与 `crater-invoice-inc/crater`（发票/税率/分期付款）真实上游 API 规范快照至 `evolution-loop/targets/03-erp-inventory-invoice/upstream/`，梳理并冻结 ERP 黑盒 Hurl 契约套件（覆盖库存加减转移、并发不超卖、审批流 RBAC、发票全生命周期与财务防篡改审计、文档导出与支付 Webhook），并细化 **`GAP-008`（跨多记录/多集合原子事务 Data 原语）** 的精确契约。
+
+
 

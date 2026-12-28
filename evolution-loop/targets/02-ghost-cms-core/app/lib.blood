@@ -209,13 +209,20 @@ fn handle_content_list_tags() -> i32 needs { Http, Data } {
     respond_wrapped_array(200, b"tags", tbuf, tlen)
 }
 
-fn handle_admin_update_post(id: [u8], ilen: u64, body: [u8], blen: u64) -> i32 needs { Http, Data } {
+fn handle_admin_update_post(
+    id: [u8],
+    ilen: u64,
+    body: [u8],
+    blen: u64,
+) -> i32 needs { Http, Data, Network } {
     let status: [u8; 32] = [0; 32]
     let slen = json_get_field(body, blen, b"status", mut status)
     if eq_prefix(status, slen, b"published") {
         // Host-enforced controlled declassification (ADR 0012):
         // Guest never reads draft_posts here; host projects only allowed_fields
-        // into guest-read-only published_posts and stamps published_at.
+        // into guest-read-only published_posts, stamps published_at, and attaches
+        // FlowSource::Declassified("publish_post") so Network.call("publish_webhook")
+        // is authorized iff no high-sensitivity taint was introduced.
         let proj: [u8; 8192] = [0; 8192]
         let plen = Data.declassify(b"publish_post", id[0..ilen], mut proj)
         if plen <= 0 {
@@ -223,10 +230,25 @@ fn handle_admin_update_post(id: [u8], ilen: u64, body: [u8], blen: u64) -> i32 n
             return 0
         }
         let plen_u: u64 = plen.to_u64()
+        let notify = json_get_bool(body, blen, b"notify_webhook")
+        let dispatched: bool = false
+        if notify == 1 {
+            let send_len: u64 = if plen_u <= 4096 { plen_u } else { 4096 }
+            let wh_resp: [u8; 256] = [0; 256]
+            let wh_len = Network.call(b"publish_webhook", proj[0..send_len], mut wh_resp)
+            if wh_len < 0 {
+                return 1
+            }
+            dispatched = true
+        }
         let rdoc: [u8; 8192] = [0; 8192]
         if plen_u >= 2 && proj[plen_u - 1] == 125 {
             let pos: u64 = append_bytes(mut rdoc, 0, proj, plen_u - 1)
-            pos = append_lit(mut rdoc, pos, b",\"status\":\"published\"}")
+            pos = append_lit(mut rdoc, pos, b",\"status\":\"published\"")
+            if dispatched {
+                pos = append_lit(mut rdoc, pos, b",\"webhook_dispatched\":true")
+            }
+            pos = append_lit(mut rdoc, pos, b"}")
             return respond_wrapped_single(200, b"posts", rdoc, pos)
         }
         return respond_wrapped_single(200, b"posts", proj, plen_u)
@@ -303,7 +325,7 @@ fn handle_admin_delete_media(key: [u8], klen: u64) -> i32 needs { Http, Storage 
 }
 
 @export("handle")
-pub fn handle() -> i32 needs { Http, Data, Identity, Clock, Secret, Storage } {
+pub fn handle() -> i32 needs { Http, Data, Identity, Clock, Secret, Storage, Network } {
     let method_buf: [u8; 16] = [0; 16]
     let mlen = Http.method(mut method_buf)
     let path_buf: [u8; 256] = [0; 256]

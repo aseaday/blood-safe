@@ -83,6 +83,16 @@ capabilities:
     max_bytes: 262144
     max_object_bytes: 32768
     write_roles: [admin, editor]
+  network:
+    max_calls: 2
+    operations:
+      - name: publish_webhook
+        recipient: { kind: service, name: ghost_webhook }
+        destination: "https://hooks.internal/ghost/post-published"
+        operation: post_published
+        purpose: content_publish_notification
+        max_response_bytes: 256
+        allow_sources: [public, { declassified: publish_post }]
   identity:
     read: [subject, roles]
   clock:

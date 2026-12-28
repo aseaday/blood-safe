@@ -59,4 +59,18 @@ python3 "$ROOT/evolution-loop/scripts/hurl_runner.py" \
   --var "large_payload_b64=$LARGE_PAYLOAD_B64" \
   "$ROOT/evolution-loop/targets/02-ghost-cms-core/conformance/01_rbac_and_draft_isolation.hurl" \
   "$ROOT/evolution-loop/targets/02-ghost-cms-core/conformance/02_declassify_publish.hurl" \
-  "$ROOT/evolution-loop/targets/02-ghost-cms-core/conformance/03_media_storage.hurl"
+  "$ROOT/evolution-loop/targets/02-ghost-cms-core/conformance/03_media_storage.hurl" \
+  "$ROOT/evolution-loop/targets/02-ghost-cms-core/conformance/04_publish_webhook.hurl"
+
+WEBHOOK_COUNT="$(grep -c '^WEBHOOK_DELIVERED publish_webhook ' "$GW_LOG" || true)"
+if [ "$WEBHOOK_COUNT" -ne 1 ]; then
+  echo "[conformance:02-ghost-cms-core] expected 1 host webhook delivery, got $WEBHOOK_COUNT" >&2
+  cat "$GW_LOG" >&2
+  exit 1
+fi
+if grep -q 'PRIVATE-WEBHOOK-SECRET\|internal_notes' <(grep '^WEBHOOK_DELIVERED ' "$GW_LOG"); then
+  echo "[conformance:02-ghost-cms-core] private draft fields leaked in host webhook payload!" >&2
+  cat "$GW_LOG" >&2
+  exit 1
+fi
+echo "[conformance:02-ghost-cms-core] host verified 1 sanitized publish_webhook delivery (0 private fields)"

@@ -13,6 +13,10 @@ extern service Secret {
     fn token_issue(issuer: [u8], subject: [u8], roles: [u8], mut out: [u8]) -> i32 = "aegis_secret_token_issue";
 }
 
+extern service Network {
+    fn call(op: [u8], req: [u8], mut out: [u8]) -> i32 = "aegis_net_call";
+}
+
 extern service Storage {
     fn get(key: [u8], mut out: [u8]) -> i32 = "aegis_storage_get";
     fn put(key: [u8], val: [u8]) -> i32 = "aegis_storage_put";

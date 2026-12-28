@@ -2,9 +2,9 @@
   "version": 1,
   "branch": "iter/oss-driven-primitives",
   "status": "running",
-  "iteration": 12,
+  "iteration": 13,
   "consecutive_failures": 0,
-  "active_target": "02-ghost-cms-core",
+  "active_target": "03-erp-inventory-invoice",
   "trigger_tag": "blood-safe-oss-primitive-loop",
   "trigger_id": "f0eb5bda-8647-5c8f-9ca2-dc428170ec82",
   "targets": [
@@ -75,7 +75,7 @@
       "upstream_repo": "TryGhost/Ghost",
       "upstream_spec_dir": "evolution-loop/targets/02-ghost-cms-core/upstream",
       "oracle": "Upstream Content/Admin API specs for posts/tags/members/media/webhooks",
-      "status": "in_progress",
+      "status": "completed",
       "slices": [
         {
           "id": "S2-01",
@@ -108,7 +108,7 @@
         {
           "id": "S2-05",
           "title": "Publish Webhooks via Network + Flow gate",
-          "status": "pending",
+          "status": "passed",
           "gaps": ["GAP-006"],
           "acceptance": "Only declassified published events can leave via authorized webhook destinations; tainted draft/member data blocked with zero outbound calls."
         }
@@ -121,7 +121,7 @@
       "upstream_repo": "inventree/InvenTree + crater-invoice-inc/crater",
       "upstream_spec_dir": "evolution-loop/targets/03-erp-inventory-invoice/upstream",
       "oracle": "Upstream stock movement, purchase/sales order, and invoice/payment API contracts",
-      "status": "pending",
+      "status": "in_progress",
       "slices": [
         {
           "id": "S3-01",

@@ -6,6 +6,7 @@
 
 use aegis::clock::{ClockBackend, SystemClock};
 use aegis::http::gateway::HttpGatewayServer;
+use aegis::network::{NetworkBackend, NetworkCallRecord};
 use aegis::secret::{MemorySecretBackend, SecretBackend};
 use aegis::storage::{MemoryStorageBackend, SqliteStorageBackend, StorageBackend};
 use aegis::{DataBackend, Manifest, MemoryDataBackend, SqliteDataBackend};
@@ -13,6 +14,20 @@ use anyhow::{Context, Result, bail};
 use std::env;
 use std::fs;
 use std::io::{self, Write};
+
+struct LoggingWebhookBackend;
+
+impl NetworkBackend for LoggingWebhookBackend {
+    fn call(&self, record: NetworkCallRecord) -> Result<Vec<u8>> {
+        if record.catalog_name != "publish_webhook" {
+            bail!("unexpected webhook catalog operation");
+        }
+        let body = String::from_utf8_lossy(&record.request);
+        println!("WEBHOOK_DELIVERED {} {}", record.catalog_name, body);
+        let _ = io::stdout().flush();
+        Ok(br#"{"delivered":true}"#.to_vec())
+    }
+}
 
 fn main() -> Result<()> {
     let args: Vec<String> = env::args().collect();
@@ -66,10 +81,12 @@ fn main() -> Result<()> {
             memory_storage = MemoryStorageBackend::new();
             (&memory_backend, &memory_storage)
         };
+    let webhook_backend = LoggingWebhookBackend;
 
     let server = HttpGatewayServer::bind("127.0.0.1:0", &policy, tenant, &wasm, &[])?
         .with_data(data_backend)
         .with_storage(storage_backend)
+        .with_network(&webhook_backend)
         .with_secrets(&secrets)
         .with_token_issuer("session")
         .with_clock(&clock);
