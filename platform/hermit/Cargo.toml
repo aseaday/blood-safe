@@ -1,0 +1,20 @@
+[package]
+name = "aegis-hermit"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+tcp-loopback = ["hermit/tcp"]
+virtio-fs = ["hermit/virtio-fs"]
+orders = ["aegis/orders"]
+allocation-stats = ["hermit/alloc-stats"]
+
+[dependencies]
+aegis = { path = "../..", default-features = false }
+
+[target.'cfg(target_os = "hermit")'.dependencies]
+hermit = { path = "../../target/hermit/kernel/crates/hermit", default-features = false, features = ["loader"] }
+
+[profile.release]
+panic = "abort"

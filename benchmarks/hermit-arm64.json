@@ -1,0 +1,156 @@
+{
+  "qemu": "QEMU emulator version 11.1.4",
+  "runs": 11,
+  "variants": {
+    "compute": {
+      "elf_bytes": 3352760,
+      "text_bytes": 1621408,
+      "symbols": {
+        "tcp": 0,
+        "loopback": 0,
+        "virtio_fs": 0,
+        "memfs": 69
+      },
+      "wasm_sha256": "5b34550cb50cb9b6200ff3e85e07d2a6bf341293ef696edb8e262343393da9f7",
+      "entry_ms": [
+        16.467,
+        12.615,
+        12.143,
+        11.651,
+        11.006,
+        11.898,
+        11.149,
+        11.95,
+        10.617,
+        10.902,
+        11.641
+      ],
+      "median_ms": 11.651
+    },
+    "orders": {
+      "elf_bytes": 3405840,
+      "text_bytes": 1644384,
+      "symbols": {
+        "tcp": 0,
+        "loopback": 0,
+        "virtio_fs": 0,
+        "memfs": 69
+      },
+      "wasm_sha256": "aa2627e10b54e318b1919a9dea66ea5e93a096e46a81a23373f4bfd8b35bb10e",
+      "entry_ms": [
+        11.428,
+        11.097,
+        10.96,
+        11.714,
+        11.723,
+        11.541,
+        10.945,
+        11.134,
+        11.32,
+        11.048,
+        15.715
+      ],
+      "median_ms": 11.32
+    },
+    "orders-stats": {
+      "elf_bytes": 3435920,
+      "text_bytes": 1660528,
+      "symbols": {
+        "tcp": 0,
+        "loopback": 0,
+        "virtio_fs": 0,
+        "memfs": 69
+      },
+      "wasm_sha256": "aa2627e10b54e318b1919a9dea66ea5e93a096e46a81a23373f4bfd8b35bb10e",
+      "entry_ms": [
+        17.068,
+        13.688,
+        34.29,
+        13.657,
+        14.04,
+        13.919,
+        13.831,
+        13.424,
+        13.736,
+        13.661,
+        14.04
+      ],
+      "median_ms": 13.831
+    },
+    "orders-tcp": {
+      "elf_bytes": 3599928,
+      "text_bytes": 1748892,
+      "symbols": {
+        "tcp": 17,
+        "loopback": 4,
+        "virtio_fs": 0,
+        "memfs": 69
+      },
+      "wasm_sha256": "aa2627e10b54e318b1919a9dea66ea5e93a096e46a81a23373f4bfd8b35bb10e",
+      "entry_ms": [
+        16.547,
+        15.591,
+        17.988,
+        14.358,
+        14.962,
+        14.803,
+        15.578,
+        14.875,
+        15.02,
+        14.717,
+        16.375
+      ],
+      "median_ms": 15.02
+    },
+    "orders-fs": {
+      "elf_bytes": 3584432,
+      "text_bytes": 1736592,
+      "symbols": {
+        "tcp": 0,
+        "loopback": 0,
+        "virtio_fs": 94,
+        "memfs": 69
+      },
+      "wasm_sha256": "aa2627e10b54e318b1919a9dea66ea5e93a096e46a81a23373f4bfd8b35bb10e",
+      "entry_ms": [
+        14.424,
+        16.511,
+        13.739,
+        13.369,
+        13.983,
+        14.217,
+        13.411,
+        14.85,
+        13.446,
+        13.925,
+        14.46
+      ],
+      "median_ms": 13.983
+    },
+    "orders-both": {
+      "elf_bytes": 3760248,
+      "text_bytes": 1826620,
+      "symbols": {
+        "tcp": 16,
+        "loopback": 3,
+        "virtio_fs": 88,
+        "memfs": 69
+      },
+      "wasm_sha256": "aa2627e10b54e318b1919a9dea66ea5e93a096e46a81a23373f4bfd8b35bb10e",
+      "entry_ms": [
+        17.874,
+        20.776,
+        19.918,
+        22.392,
+        19.399,
+        17.618,
+        17.342,
+        17.9,
+        17.639,
+        17.426,
+        46.523
+      ],
+      "median_ms": 17.9
+    }
+  }
+}

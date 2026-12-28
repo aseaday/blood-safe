@@ -1,0 +1,7 @@
+application: compute
+capabilities:
+  compute:
+    memory_pages: 128
+    fuel: 100000
+    host_calls: 0
+    timeout_ms: 2000

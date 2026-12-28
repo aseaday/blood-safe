@@ -1,0 +1,184 @@
+//! Trusted host tool. Only explicitly mapped features reach Cargo.
+use aegis::{MAX_MODULE_BYTES, Manifest, worker::bounded};
+use anyhow::{Context, Result, ensure};
+use std::{
+    env,
+    fs::{self, File},
+    path::Path,
+    process::Command,
+};
+fn plan(policy: &Manifest, wasm: &[u8]) -> Result<Vec<&'static str>> {
+    ensure!(
+        !policy.requires_worker(),
+        "native process isolation is unavailable on Hermit"
+    );
+    aegis::abi::validate(policy, wasm)?;
+    let mut features = vec![];
+    if policy.reads_orders() {
+        features.push("orders");
+    }
+    if policy.allocation_stats() {
+        features.push("allocation-stats");
+    }
+    if policy.tcp_loopback() {
+        features.push("tcp-loopback");
+    }
+    if policy.virtio_fs() {
+        features.push("virtio-fs");
+    }
+    Ok(features)
+}
+
+fn main() -> Result<()> {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    ensure!(
+        args.len() == 3,
+        "usage: aegis-builder <manifest.yaml> <module.wasm> <output-dir>"
+    );
+    let yaml = String::from_utf8(bounded(File::open(&args[0])?, 16384)?)?;
+    let policy = Manifest::parse(&yaml)?;
+    let wasm = bounded(File::open(&args[1])?, MAX_MODULE_BYTES)?;
+    let features = plan(&policy, &wasm)?;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let package = root.join("platform/hermit");
+    // Cargo reuses a single ELF path across feature selections. Serialize through the copy.
+    let lock = File::options()
+        .create(true)
+        .append(true)
+        .open(root.join("target/aegis-builder.lock"))?;
+    lock.lock()?;
+    let out = Path::new(&args[2]);
+    fs::create_dir_all(out)?;
+    let out = out.canonicalize()?;
+    // Keep the last successful bundle intact if compilation fails.
+    let staging = out.join(".building");
+    fs::create_dir_all(&staging)?;
+    let snapshot = staging.join("manifest.yaml");
+    let guest = staging.join("module.wasm");
+    fs::write(&snapshot, yaml)?;
+    fs::write(&guest, wasm)?;
+    let mut cargo = Command::new("rustup");
+    cargo
+        .current_dir(&package)
+        .args([
+            "run",
+            "nightly-2026-12-26",
+            "cargo",
+            "build",
+            "--locked",
+            "--release",
+            "--target",
+            "aarch64-unknown-hermit",
+            "-Zbuild-std=std,panic_abort",
+            "--no-default-features",
+        ])
+        .env("AEGIS_MANIFEST", snapshot)
+        .env("AEGIS_WASM", guest)
+        .env("CARGO_TARGET_DIR", package.join("target"));
+    if !features.is_empty() {
+        cargo.arg("--features").arg(features.join(","));
+    }
+    ensure!(cargo.status()?.success(), "Hermit build failed");
+    let image = staging.join("aegis.elf");
+    let size = fs::copy(
+        package.join("target/aarch64-unknown-hermit/release/aegis-hermit"),
+        &image,
+    )
+    .context("copying Hermit ELF")?;
+    let report = serde_json::json!({"application":policy.application(),"features":features,"image_bytes":size});
+    fs::write(
+        staging.join("plan.json"),
+        serde_json::to_vec_pretty(&report)?,
+    )?;
+    for file in ["module.wasm", "manifest.yaml", "aegis.elf", "plan.json"] {
+        fs::rename(staging.join(file), out.join(file))?;
+    }
+    println!("{report}");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const ORDERS: &str = include_str!("../../examples/orders.yaml");
+    const COMPUTE: &str = include_str!("../../examples/compute.yaml");
+    const GUEST: &str = include_str!("../../examples/orders.wat");
+
+    fn select(yaml: &str, wat: &str) -> Result<Vec<&'static str>> {
+        plan(&Manifest::parse(yaml)?, &wat::parse_str(wat).unwrap())
+    }
+
+    #[test]
+    fn capabilities_select_components_independent_of_application_name() {
+        let pure = r#"(module (func (export "query") (param i32) (result i64) i64.const 1))"#;
+        assert!(
+            select(&COMPUTE.replace("compute\n", "orders\n"), pure)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(select(ORDERS, GUEST).unwrap(), ["orders"]);
+        assert_eq!(
+            select(include_str!("../../examples/orders-stats.yaml"), GUEST).unwrap(),
+            ["orders", "allocation-stats"]
+        );
+        assert_eq!(
+            select(
+                &format!("{COMPUTE}kernel: {{allocation_stats: true}}"),
+                pure
+            )
+            .unwrap(),
+            ["allocation-stats"]
+        );
+    }
+
+    #[test]
+    fn kernel_components_are_independent_of_guest_permissions() {
+        for (yaml, expected) in [
+            (
+                include_str!("../../examples/orders-tcp.yaml"),
+                vec!["orders", "tcp-loopback"],
+            ),
+            (
+                include_str!("../../examples/orders-fs.yaml"),
+                vec!["orders", "virtio-fs"],
+            ),
+            (
+                include_str!("../../examples/orders-both.yaml"),
+                vec!["orders", "tcp-loopback", "virtio-fs"],
+            ),
+        ] {
+            assert_eq!(select(yaml, GUEST).unwrap(), expected);
+            for name in ["connect", "open", "path_open", "sock_open"] {
+                let guest = GUEST.replace("aegis_order_cents", name);
+                assert!(
+                    select(yaml, &guest)
+                        .unwrap_err()
+                        .to_string()
+                        .contains("unauthorized")
+                );
+            }
+        }
+        let disabled = format!("{ORDERS}kernel: {{tcp_loopback: false, virtio_fs: false}}");
+        assert_eq!(select(&disabled, GUEST).unwrap(), ["orders"]);
+    }
+
+    #[test]
+    fn refuses_unsupported_components_and_native_isolation() {
+        assert!(select(&format!("{ORDERS}kernel: {{network: true}}"), GUEST).is_err());
+        assert!(select(&format!("{ORDERS}    isolate: true"), GUEST).is_err());
+    }
+
+    #[test]
+    fn rejects_unauthorized_imports_before_packaging() {
+        assert!(
+            select(COMPUTE, GUEST)
+                .unwrap_err()
+                .to_string()
+                .contains("aegis_order_cents")
+        );
+        assert!(select(ORDERS, &GUEST.replace("env", "unknown")).is_err());
+        assert!(select(ORDERS, &GUEST.replace("query", "wrong")).is_err());
+        let bad = r#"(module (import "env" "aegis_order_cents" (func (param i64))) (func (export "query") (param i32) (result i64) i64.const 1))"#;
+        assert!(select(ORDERS, bad).is_err());
+    }
+}

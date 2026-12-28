@@ -1,0 +1,7 @@
+Package {
+    name: "orders"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: ["query", "aegis_order_cents"]
+    }
+}

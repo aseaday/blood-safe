@@ -1,0 +1,13 @@
+application: orders
+capabilities:
+  database:
+    resources: [orders]
+    operations: [read]
+    isolation: tenant
+  compute:
+    memory_pages: 128
+    fuel: 100000
+    host_calls: 1
+    timeout_ms: 2000
+kernel:
+  tcp_loopback: true

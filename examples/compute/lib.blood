@@ -1,0 +1,14 @@
+namespace compute
+
+@export("query")
+pub fn query(value: i32) -> i64 {
+    if value < 0 || value > 30 { -1 } else { power(value) }
+}
+
+priv fn power(value: i32) -> i64 {
+    if value == 0 { 1 } else { 2 * power(value - 1) }
+}
+
+test "powers of two" {
+    assert power(7) == 128
+}

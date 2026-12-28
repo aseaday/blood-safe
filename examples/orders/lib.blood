@@ -1,0 +1,16 @@
+namespace orders
+
+@export("query")
+pub fn query(id: i32) -> i64 needs { Data } {
+    if valid_id(id) { Data.cents(id) } else { -1 }
+}
+
+priv fn valid_id(id: i32) -> bool {
+    id > 0
+}
+
+test "only positive order IDs are valid" {
+    assert valid_id(42)
+    assert !valid_id(0)
+    assert !valid_id(-1)
+}

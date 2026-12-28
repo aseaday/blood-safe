@@ -1,0 +1,5 @@
+namespace orders
+
+extern service Data {
+    fn cents(id: i32) -> i64 = "aegis_order_cents";
+}

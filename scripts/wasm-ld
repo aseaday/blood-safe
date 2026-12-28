@@ -1,0 +1,3 @@
+#!/bin/sh
+set -eu
+exec "$AEGIS_LD" "--allow-undefined-file=${AEGIS_IMPORTS:?missing generated import list}" "$@"

@@ -1,0 +1,7 @@
+#!/bin/bash
+set -eu
+args=()
+for arg; do
+  [[ "$arg" == -- ]] || args+=("${arg/wasm32-unknown-unknown/wasm32-freestanding}")
+done
+exec "$AEGIS_ZIG" cc "${args[@]}"
