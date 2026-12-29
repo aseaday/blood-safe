@@ -51,7 +51,7 @@ cargo build --locked --bin aegis-sdk
 sdk="$root/target/debug/aegis-sdk"
 stage=$(mktemp -d "$root/target/blood-$app.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
-mkdir -p "$stage/home" "$stage/tmp" "$stage/package"
+mkdir -p "$stage/home" "$stage/tmp"
 "$sdk" generate "$manifest" "$stage/package"
 
 # Keep the editable Blood package usable by the language server. Build from fresh bindings.
@@ -120,6 +120,34 @@ run_isolated() {
             TMPDIR="$stage/tmp" \
             AEGIS_IMPORTS="$aegis_imports" \
             AEGIS_EXPORT_MEMORY="$aegis_export_memory" \
+            HTTP_PROXY="http://127.0.0.1:0" \
+            HTTPS_PROXY="http://127.0.0.1:0" \
+            http_proxy="http://127.0.0.1:0" \
+            https_proxy="http://127.0.0.1:0" \
+            unshare -r -n "$@"
+    else
+        env -i \
+            PATH="$PATH" \
+            HOME="$stage/home" \
+            TMPDIR="$stage/tmp" \
+            AEGIS_IMPORTS="$aegis_imports" \
+            AEGIS_EXPORT_MEMORY="$aegis_export_memory" \
+            HTTP_PROXY="http://127.0.0.1:0" \
+            HTTPS_PROXY="http://127.0.0.1:0" \
+            http_proxy="http://127.0.0.1:0" \
+            https_proxy="http://127.0.0.1:0" \
+            "$@"
+    fi
+}
+
+run_isolated_wasm() {
+    if [ "$use_unshare" -eq 1 ]; then
+        env -i \
+            PATH="$PATH" \
+            HOME="$stage/home" \
+            TMPDIR="$stage/tmp" \
+            AEGIS_IMPORTS="$aegis_imports" \
+            AEGIS_EXPORT_MEMORY="$aegis_export_memory" \
             AEGIS_LD="$aegis_ld" \
             AEGIS_ZIG="$aegis_zig" \
             ZIG_GLOBAL_CACHE_DIR="$zig_cache" \
@@ -155,7 +183,7 @@ run_isolated() {
 cd "$stage/package"
 run_isolated blood check
 run_isolated blood test
-run_isolated blood build "$app" --target wasm32 --emit cdylib -o "$stage/$app.wasm"
+run_isolated_wasm blood build "$app" --target wasm32 --emit cdylib -o "$stage/$app.wasm"
 "$sdk" check "$manifest" "$stage/$app.wasm"
 mv "$stage/$app.wasm" "$out_wasm"
 
