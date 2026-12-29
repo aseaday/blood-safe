@@ -10,7 +10,9 @@ AI is changing how we build software. We can generate, revise and combine applic
 
 Aegis treats application code as untrusted. An independent, trusted runtime controls access to critical resources, enforces information flow policies and limits resource use. Even if the application has a vulnerability, changing its code alone cannot expand the permissions the host grants it.
 
-Aegis currently uses [Blood](https://github.com/anomalyco/blood) for application development, WebAssembly (Wasm) for isolation and a Rust host for policy enforcement.
+Aegis is built around **Kernel as a Library**. For standalone images, Aegis statically links the [Hermit kernel](docs/10-library-os.md) with the runtime and selects optional kernel components at build time. A compute-only image can omit the TCP stack and the Virtio-FS driver, reducing the operating system’s attack surface.
+
+Inside the image, application code written in [Blood](https://github.com/anomalyco/blood) runs in a WebAssembly (Wasm) sandbox. The Rust host checks permissions on each request. Even when the image includes a network stack, a module still needs permission to call a network operation.
 
 ## Why Aegis?
 
@@ -52,21 +54,24 @@ flowchart TB
     AI[AI Coding Agent] --> B[Blood application code]
     B --> C[Incremental checks and compilation]
     M[YAML security manifest] --> C
-    C --> W[Wasm module]
-    W --> R[Aegis Runtime]
+    P[Platform configuration] --> K[Select Hermit kernel components]
+    subgraph H[Standalone Aegis image]
+        W[Wasm application module] --> R[Aegis runtime]
+        R --- L[Statically linked Hermit kernel]
+    end
+    C --> W
+    K --> L
     M --> R
     I[Trusted request identity] --> R
-    R --> D[Data access]
-    R --> K[Key operations]
-    R --> N[External services]
     classDef trusted fill:#d1fae5,stroke:#059669,color:#064e3b
     classDef dev fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
-    class R,I trusted
+    class R,I,L trusted
     class B,C dev
 ```
 
 ## Core design
 
+- **Kernel configuration.** The [build configuration](platform/hermit/Cargo.toml) disables Hermit’s default features and explicitly enables the loader and selected components.
 - **Untrusted by default.** Application code runs in a Wasm sandbox and accesses critical resources through controlled host interfaces.
 - **Capability-based security.** The manifest limits which host capabilities a module may use. The host checks them at load time and on each call.
 - **Request-scoped authorization.** Tenant identity, remaining budget, expiration and sensitivity labels stay with the request.
@@ -196,8 +201,6 @@ cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
-
-End-to-end tests for RealWorld, Ghost and ERP live in the separate `blood-safe-conformance` repository. Place both repositories under the same parent directory and follow the instructions in that repository’s README.
 
 ---
 

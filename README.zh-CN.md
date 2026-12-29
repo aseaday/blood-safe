@@ -10,7 +10,9 @@ AI 正在改变软件的生产方式。业务代码可以被快速生成、修�
 
 Aegis 探索另一种方式：将业务代码视为不可信组件，将关键资源的访问控制、信息流和资源约束交给独立的可信运行时。即使业务代码存在漏洞，也不能仅凭修改代码扩大宿主授予的权限。
 
-Aegis 目前以 [Blood](https://github.com/anomalyco/blood) 为开发语言，使用 WebAssembly（Wasm）隔离业务代码，并由 Rust 宿主实施安全约束。
+Aegis 的核心设计是 **Kernel as a Library（内核即库）**。构建独立镜像时，Aegis 将 [Hermit 内核](docs/10-library-os.md)作为库与运行时静态链接，按应用需求选配内核组件。比如，纯计算应用可以在构建时省去 TCP 协议栈和 Virtio-FS 驱动，从源头缩小操作系统的攻击面。
+
+在镜像内部，[Blood](https://github.com/anomalyco/blood) 编写的业务代码运行在 WebAssembly（Wasm）沙箱中。Rust 宿主按请求检查权限。即使镜像包含网络协议栈，业务模块也必须获得授权才能调用网络接口。
 
 ## 为什么需要 Aegis？
 
@@ -52,21 +54,24 @@ flowchart TB
     AI[AI Coding Agent] --> B[Blood 业务代码]
     B --> C[增量检查与编译]
     M[YAML 安全清单] --> C
-    C --> W[Wasm 模块]
-    W --> R[Aegis Runtime]
+    P[平台配置] --> K[按需选配 Hermit 内核组件]
+    subgraph H[Aegis 独立镜像]
+        W[Wasm 业务模块] --> R[Aegis 运行时]
+        R --- L[静态链接的 Hermit 内核]
+    end
+    C --> W
+    K --> L
     M --> R
     I[可信请求身份] --> R
-    R --> D[数据接口]
-    R --> K[密钥接口]
-    R --> N[外部服务]
     classDef trusted fill:#d1fae5,stroke:#059669,color:#064e3b
     classDef dev fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
-    class R,I trusted
+    class R,I,L trusted
     class B,C dev
 ```
 
 ## 核心设计
 
+- **按需构建内核**：[构建配置](platform/hermit/Cargo.toml)关闭 Hermit 默认特性，显式启用加载器和所选组件。
 - **默认不可信**：业务代码在 Wasm 沙箱中执行，关键资源通过受控宿主接口访问。
 - **能力安全**：清单限制模块可使用的宿主能力，加载和调用时实施检查。
 - **请求级授权**：租户身份、剩余额度、有效期和敏感状态随请求延续。
@@ -196,8 +201,6 @@ cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
-
-RealWorld、Ghost 和 ERP 的端到端测试位于独立仓库 `blood-safe-conformance`。将两个仓库放在同一父目录下，按该仓库的 README 运行。
 
 ---
 
