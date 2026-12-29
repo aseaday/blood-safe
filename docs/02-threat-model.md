@@ -50,3 +50,16 @@ SDK 可被绕过。它帮助开发者生成与策略匹配的程序，不能成�
   - 原生服务过载立即返回首字节 `2`（`aegis query` 报告 `service overloaded`）并输出结构化 JSON 指标；HTTP 网关返回 `503 Service Unavailable`（`{"error":"overloaded"}`）。
   - `ConcurrencyMetrics` 持续暴露 `in_flight`、`queued`、`max_observed_in_flight`、`max_observed_queued`、`accepted`、`completed`、`rejected_queue_full`、`rejected_queue_timeout`。
   - `PoolPermit` 通过 RAII `Drop` 释放并发许可并唤醒等待队列，确保客户端断开、处理失败或线程 panic 路径均不泄漏许可（见 [`tests/concurrency_overload.rs`](../tests/concurrency_overload.rs)）。
+
+## SQLite 审计持久性、访问控制与篡改检测（#21）
+
+- **可信管理员边界与访问控制（[`SqliteAuditLog`](../src/audit.rs)）**：
+  - 仅宿主机运行用户与受控审计运维主体拥有 SQLite 文件读写权限；文件创建后强制设置为 `0600`，开启 `PRAGMA journal_mode = WAL` 与 `PRAGMA synchronous = FULL` 保障断电/重启持久性，并附带 `BEFORE UPDATE/DELETE` 只追加触发器。
+  - **字段最小化**：仅记录 `seq`、`ts_ms`、`request_id`、`application`、`actor`、`tenant`、`event`、`outcome`、`prev_hash`、`entry_hash`，绝不写入原始密钥、密码、令牌或业务敏感载荷。
+  - **保留周期**：本地 SQLite 建议按天/月归档轮转（归档完成后以新链检查点锚定历史），长期留存交由只追加异地归档存储。
+- **可检测的篡改范围与异地只追加归档（`AuditArchiveSink`）**：
+  - **仅靠本地哈希链**（`verify_integrity(None)`）：可检测任意历史字段修改、中间行删除或顺序篡改（即使恶意管理员先删除了 SQLite 触发器）。
+  - **配合异地只追加归档检查点**（`verify_integrity(Some(checkpoint))`）：还可检测本机管理员对**尾部记录的截断（Tail Truncation）**或**整库回滚/替换**。
+- **归档中断、丢失窗口与恢复流程**：
+  - `ArchiveMode::StrictFailClosed`：异地归档不可用时直接拒绝写入（未归档窗口恒为 0）。
+  - `ArchiveMode::LocalDurableWithAlert`：本地 SQLite 仍持久落盘，同时递增 `archive_alerts()` 告警计数并通过 `unarchived_window()` 精确暴露 `(archived_seq, local_last_seq)` 丢失/滞后窗口；归档恢复后调用 `flush_pending_archive()` 按序补发直至窗口归零（见 [`tests/audit_durability_tamper.rs`](../tests/audit_durability_tamper.rs)）。
