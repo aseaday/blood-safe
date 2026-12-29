@@ -1,0 +1,69 @@
+name: Verification (Rust & Verus)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      run_verus:
+        description: "Download and execute Verus proofs (false = explicit SKIPPED status)"
+        required: false
+        default: "true"
+        type: choice
+        options:
+          - "true"
+          - "false"
+
+jobs:
+  rust-verification:
+    name: Rust fmt, clippy, and test suite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Record Rust toolchain versions
+        run: |
+          rustc --version
+          cargo --version
+      - name: Format check
+        run: |
+          cargo fmt --check
+          cargo fmt --manifest-path platform/hermit/Cargo.toml --check
+      - name: Clippy and no-default-features check
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo check --locked --no-default-features --lib
+      - name: Run Rust test suite (including formal_model differential tests)
+        run: cargo test --locked
+
+  verus-verification:
+    name: Verus formal proofs (distinguishes PASSED vs SKIPPED)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Verus proof verification
+        id: verus
+        run: |
+          set +e
+          if [ "${{ github.event.inputs.run_verus }}" = "false" ]; then
+            ./scripts/verify-verus.sh --check-only
+          else
+            ./scripts/verify-verus.sh
+          fi
+          rc=$?
+          set -e
+          if [ "$rc" -eq 0 ]; then
+            echo "status=PASSED" >> "$GITHUB_OUTPUT"
+            echo "### Verus Proof Status: PASSED" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$rc" -eq 77 ]; then
+            echo "status=SKIPPED" >> "$GITHUB_OUTPUT"
+            echo "### Verus Proof Status: SKIPPED (toolchain/binary not present; NOT a pass)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "status=FAILED" >> "$GITHUB_OUTPUT"
+            echo "### Verus Proof Status: FAILED (exit $rc)" >> "$GITHUB_STEP_SUMMARY"
+            exit "$rc"
+          fi

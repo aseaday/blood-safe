@@ -155,6 +155,45 @@ fn missed_order_lookup_still_taints_request_and_blocks_egress() {
 }
 
 #[test]
+fn backend_error_lookup_still_taints_request_and_blocks_egress() {
+    struct FailingStore;
+    impl aegis::OrderStore for FailingStore {
+        fn lookup(&self, _tenant: &str, _id: i32) -> anyhow::Result<Option<u32>> {
+            anyhow::bail!("simulated backend outage");
+        }
+    }
+
+    let manifest = orders_policy();
+    let store = FailingStore;
+    let grant = Grant::with_store(&manifest, "alpha", &store).unwrap();
+    let flow_policy = FlowPolicy {
+        policy_version: 31,
+        outbound_authorized: true,
+        rules: vec![FlowRule {
+            sink: tax_sink(),
+            allowed_sources: public_sources(),
+            require_trusted_payload: None,
+            public_static_only: false,
+        }],
+        max_egress_calls: 2,
+    };
+    let ctx = FlowContext::new(&grant, &flow_policy);
+    let transport = MemoryTransport::new();
+
+    // Backend lookup fails, yet trusted host still retains the TenantData taint on this Grant.
+    assert!(grant.run(&guest_read(42), 42).is_err());
+    let err = ctx
+        .send(
+            &tax_sink(),
+            &Payload::PublicStatic("probe-after-err"),
+            &transport,
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("disallowed source"));
+    assert!(transport.deliveries().is_empty());
+}
+
+#[test]
 fn wrong_purpose_operation_or_cross_tenant_recipient_is_denied() {
     let manifest = orders_policy();
     let rows = demo_orders();
