@@ -29,7 +29,7 @@ SDK 可被绕过。它帮助开发者生成与策略匹配的程序，不能成�
 
 - 订单读取限制在租户层面。同一租户内的任意订单号都可被请求。当前没有逐用户、逐记录或字段策略。
 - `aegis serve` 已在启动时校验并锁定模块 SHA-256，防止磁盘掉包；但仍以单进程顺序处理连接，生产高并发场景需叠加前置反向代理/多实例与外部 TLS 终止。
-- 原生工作进程可选 `isolate`，默认关闭。Hermit 正式目标直接由编译期内核裁剪与虚拟机边界提供强隔离，不依赖 Linux `seccomp`。
+- 原生工作进程默认处于 `Production` 模式（强制 `compute.isolate: true`，见 #18）；仅显式传入 `--dev-no-isolate` 时允许开发降级。Hermit 正式目标直接由编译期内核裁剪与虚拟机边界提供强隔离，不依赖 Linux `seccomp`。
 - 尚不覆盖微架构、时间与资源侧信道、管理员篡改、底层漏洞或已失陷的虚拟机管理程序。没有端到端机密性证明。
 
 新增任何可观察出口时，重新评估数据来源、目的地、错误、重试、日志和时序，参见[信息流控制](07-information-flow.md)。外部抗攻击对抗测试见 [`tests/external_defense.rs`](../tests/external_defense.rs)。
@@ -63,3 +63,15 @@ SDK 可被绕过。它帮助开发者生成与策略匹配的程序，不能成�
 - **归档中断、丢失窗口与恢复流程**：
   - `ArchiveMode::StrictFailClosed`：异地归档不可用时直接拒绝写入（未归档窗口恒为 0）。
   - `ArchiveMode::LocalDurableWithAlert`：本地 SQLite 仍持久落盘，同时递增 `archive_alerts()` 告警计数并通过 `unarchived_window()` 精确暴露 `(archived_seq, local_last_seq)` 丢失/滞后窗口；归档恢复后调用 `flush_pending_archive()` 按序补发直至窗口归零（见 [`tests/audit_durability_tamper.rs`](../tests/audit_durability_tamper.rs)）。
+
+## 不可信构建隔离与发布制品来源验证（#22）
+
+- **构建隔离边界（[`scripts/blood-build.sh`](../scripts/blood-build.sh)）**：
+  - 设置 `umask 077`，仅允许在临时隔离目录 `$stage`（独立 `HOME` 与 `TMPDIR`）内写入构建产物；
+  - 对不可信 `blood check` / `blood test` / `blood build` 使用 `env -i` 白名单执行，剥离宿主机凭据（`GH_TOKEN`、`OPENAI_API_KEY`、`AWS_*`、`SSH_AUTH_SOCK` 等），并封堵代理变量；在支持用户与网络命名空间的 Linux 宿主机上自动（或在 `AEGIS_BUILD_ISOLATE_NET=1` 时强制 fail-closed）通过 `unshare -r -n` 阻断构建期外联。
+  - 若宿主机内核不支持非特权命名空间（如受限容器），构建记录会如实写入 `"network_restricted": false`，外部 CI 需在无网容器/隔离构建机中执行；`DeploymentVerificationPolicy::production()` 会默认拒绝 `network_restricted == false` 的来源记录。
+- **构建来源记录、签名与部署验证流程（[`src/release.rs`](../src/release.rs)）**：
+  1. 构建完成输出 `BuildProvenance`（`provenance.json`），记录 `application`、`source_rev`、`source_dirty`、`manifest_sha256`、`wasm_sha256`、`toolchain`（`rustc_version`、`cargo_version`、`blood_version`、`cargo_lock_sha256`）及 `isolation` 标志；
+  2. 离线发布签名环节使用受控签名密钥分别对 `ReleaseRecord`（`release.json`）与 `BuildProvenance`（`provenance.json`）签名；
+  3. 部署阶段通过 `verify_release_bundle_with_provenance` / `ReleaseStore::stage_verified_provenance` / `ReleaseStore::activate_verified_provenance` 逐项验证：来源文件存在、签名有效、源码洁净且经隔离构建、`manifest.yaml` / `module.wasm` / `Cargo.lock` 摘要与 `release.json` 及 `provenance.json` 双向一致；任一条件不满足即 fail-closed 拒绝上线（见 [`tests/build_provenance.rs`](../tests/build_provenance.rs)）。
+
