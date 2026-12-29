@@ -257,7 +257,14 @@ fn service_rejects_wasm_module_swapped_on_disk_after_startup() {
     let db_path = dir.join("orders.db");
     let sock_path = dir.join("api.sock");
 
-    fs::write(&manifest_path, include_str!("../examples/orders.yaml")).unwrap();
+    fs::write(
+        &manifest_path,
+        format!(
+            "{}    isolate: true\n",
+            include_str!("../examples/orders.yaml")
+        ),
+    )
+    .unwrap();
     let legit_wasm = wat::parse_str(include_str!("../examples/orders.wat")).unwrap();
     fs::write(&wasm_path, &legit_wasm).unwrap();
 

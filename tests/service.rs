@@ -26,7 +26,10 @@ fn service_uses_peer_credentials_and_requires_durable_audit() {
     .unwrap();
     fs::write(
         dir.join("policy.yaml"),
-        include_str!("../examples/orders.yaml"),
+        format!(
+            "{}    isolate: true\n",
+            include_str!("../examples/orders.yaml")
+        ),
     )
     .unwrap();
 

@@ -388,6 +388,9 @@ pub mod gateway {
     }
 
     impl<'a> HttpGatewayServer<'a> {
+        /// Bind the in-process HTTP gateway in explicit `Development` mode (rejecting `compute.isolate: true`).
+        /// Production deployments must call `bind_with_mode(..., DeploymentMode::Production)` (which fails
+        /// closed unless an isolated worker/VM boundary is used).
         pub fn bind(
             addr: &str,
             policy: &'a Manifest,
@@ -395,10 +398,34 @@ pub mod gateway {
             wasm: &'a [u8],
             orders: &'a [Order],
         ) -> Result<Self> {
+            Self::bind_with_mode(
+                addr,
+                policy,
+                tenant,
+                wasm,
+                orders,
+                crate::isolation::DeploymentMode::Development,
+            )
+        }
+
+        pub fn bind_with_mode(
+            addr: &str,
+            policy: &'a Manifest,
+            tenant: &'a str,
+            wasm: &'a [u8],
+            orders: &'a [Order],
+            mode: crate::isolation::DeploymentMode,
+        ) -> Result<Self> {
             ensure!(
                 policy.uses_http(),
                 "manifest does not authorize http gateway"
             );
+            crate::isolation::validate_startup_isolation(
+                mode,
+                crate::isolation::EntrypointKind::InProcessHttpGateway,
+                policy,
+                crate::isolation::current_platform_support(),
+            )?;
             ensure!(!tenant.trim().is_empty(), "missing tenant");
             crate::abi::validate(policy, wasm)?;
             let listener = TcpListener::bind(addr)?;

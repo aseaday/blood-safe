@@ -161,11 +161,27 @@ fn handle(
 
 pub fn serve(args: &[String]) -> Result<()> {
     let [_, manifest, module, path, socket, rest @ ..] = args else {
-        anyhow::bail!("usage: aegis serve <manifest> <module> <db> <socket> [--once]")
+        anyhow::bail!(
+            "usage: aegis serve <manifest> <module> <db> <socket> [--once] [--dev-no-isolate]"
+        )
     };
-    ensure!(rest.is_empty() || rest == ["--once"], "unexpected options");
+    let mut once = false;
+    let mut mode = aegis::isolation::DeploymentMode::Production;
+    for opt in rest {
+        match opt.as_str() {
+            "--once" => once = true,
+            "--dev-no-isolate" => mode = aegis::isolation::DeploymentMode::Development,
+            _ => anyhow::bail!("unexpected option: {opt}"),
+        }
+    }
     let yaml = String::from_utf8(bounded(File::open(manifest)?, 16384)?)?;
     let policy = Manifest::parse(&yaml)?;
+    aegis::isolation::validate_startup_isolation(
+        mode,
+        aegis::isolation::EntrypointKind::NativeWorkerService,
+        &policy,
+        aegis::isolation::current_platform_support(),
+    )?;
     // Pin module SHA-256 at startup so on-disk tampering cannot silently swap guest code.
     let initial_wasm = bounded(File::open(module)?, aegis::MAX_MODULE_BYTES)?;
     aegis::abi::validate(&policy, &initial_wasm)?;
@@ -202,7 +218,7 @@ pub fn serve(args: &[String]) -> Result<()> {
             ),
         }
         let _ = stream.write_all(&reply);
-        if !rest.is_empty() {
+        if once {
             break;
         }
     }

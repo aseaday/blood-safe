@@ -1,5 +1,5 @@
 #[cfg(not(target_os = "hermit"))]
-mod isolation;
+pub mod isolation;
 #[cfg(not(target_os = "hermit"))]
 pub mod release;
 #[cfg(not(target_os = "hermit"))]

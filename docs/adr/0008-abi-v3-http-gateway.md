@@ -33,3 +33,12 @@
 **比较与代价**　相比让宿主调用 guest `alloc` 写入请求对象，Pull/Push 缓冲区契约把内存分配决策完全留在不可信客体内部（受 `StoreLimits` 限制），宿主只需做边界检查与单次拷贝，安全面最小且与 Blood `[u8]` / `mut [u8]` slice 原生匹配。代价是单次请求/响应受 64 KiB 上限约束，大文件上传/下载将留给后续大对象 Storage 原语（`GAP-007`）。
 
 **证据与重审条件**　由 `tests/http_gateway.rs`、`aegis-builder` 单测与 `blood-safe-conformance/evolution-loop/targets/01-realworld-cms` Blood 端到端网关验证。当后续引入流式响应、多头部响应控制或 Hermit 网络栈对齐时重审本记录。
+
+## 平台/入口进程隔离能力与生产默认行为（#18）
+
+| 平台 / 入口 | 隔离机制 | 生产默认（`DeploymentMode::Production`） | 剩余信任假设 |
+|---|---|---|---|
+| **Linux 原生服务（`aegis serve`）** | 一次性子进程 + `RLIMIT_CORE=0` + `RLIMIT_AS=512MiB` + `PR_SET_NO_NEW_PRIVS=1` + Wasm 启动 SHA-256 钉扎 | **默认强制 `compute.isolate: true`**，缺失即拒绝启动；仅传 `--dev-no-isolate` 允许显式开发模式 | 依赖宿主 Linux 内核完整性；未启用独立命名空间/seccomp 过滤时仍需配合容器/systemd/VM |
+| **macOS 原生服务（`aegis serve`）** | 一次性子进程 + `RLIMIT_CORE=0` + `sandbox_init(kSBXProfilePureComputation)` | **默认强制 `compute.isolate: true`**，初始化失败时 worker 返回 `FAILED(3)` 并拒绝执行 | 依赖 macOS Seatbelt 沙箱与内核完整性 |
+| **其他原生平台（如未适配 OS）** | 无原生工作进程沙箱 | **默认拒绝启动/加载**（`PlatformIsolationSupport::Unsupported`） | 不应用于原生生产隔离部署 |
+| **进程内 HTTP 网关（`HttpGatewayServer`）** | 仅 Wasm 线性内存与 fuel 隔离（无独立 OS 子进程沙箱） | `bind_with_mode(..., DeploymentMode::Production)` **直接拒绝启动**；显式 `Development` 模式亦在 `bind` 期拒绝 `compute.isolate: true` | 若需生产部署 ABI v3 HTTP 应用，须运行在独立 MicroVM / 容器 / Hermit 隔离边界之后 |

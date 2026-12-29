@@ -133,6 +133,7 @@ fn send_scalar(tag: u8, value: i64) -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(feature = "secrets", feature = "network", feature = "storage"))]
 fn send_pair(tag: u8, a: &[u8], b: &[u8]) -> Result<()> {
     let max_b = if tag == STORAGE_PUT {
         MAX_STORAGE_OBJECT_BYTES
@@ -153,6 +154,7 @@ fn send_pair(tag: u8, a: &[u8], b: &[u8]) -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(feature = "secrets", feature = "network", feature = "storage"))]
 fn read_bytes_reply() -> Result<Option<Vec<u8>>> {
     let mut hdr = [0u8; 4];
     io::stdin().read_exact(&mut hdr)?;
