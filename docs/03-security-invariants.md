@@ -28,3 +28,9 @@ I02 允许已授权租户看到自己的订单。若同一程序还能向第三�
 | F04 | 派生权限至多与父权限相同，预算不因复制增加，撤销向子树传播 | [`src/delegation.rs`](../src/delegation.rs)、[`tests/delegation_and_migration.rs`](../tests/delegation_and_migration.rs) | 仅可信 Rust API，不向 Wasm 暴露委托句柄 |
 
 每个新性质均附正例、拒绝例与可信观察点。有界穷举与差分验证见[验证计划](12-formal-verification.md)。
+
+## F01 生产密钥版本管理与禁止回退边界（#16）
+
+- 密钥引用按 `(tenant, purpose, operation, version)` 显式授权（[`SecretKeyRef`](../src/secret.rs)），最小生产密钥长度 32 字节。
+- `ProductionSecretPolicy::require_backend(backend, allow_synthetic_dev=false)` 拒绝缺失后端以及任何 `is_synthetic() == true` 的内存测试密钥（如 `MemorySecretBackend`），禁止生产环境静默回退到测试密钥。
+- `VersionedSecretBackend` 支持无中断轮换（旧版本降级为 `VerifyOnly`，新版本成为 `Active`）、显式停用（`Deactivated` 并内存清零 `fill(0)`）以及后端不可用 fail-closed；客体响应、错误消息与 `VersionedSecretAuditEntry` 审计均不包含原始密钥或明文口令（见 [`tests/secret_lifecycle.rs`](../tests/secret_lifecycle.rs)）。

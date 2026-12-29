@@ -50,6 +50,13 @@ pub trait SecretBackend: Sync {
     ) -> Result<SubjectContext> {
         bail!("token verifier unavailable")
     }
+
+    /// Returns `true` for in-memory synthetic/test secret providers.
+    /// Production deployment guards reject synthetic providers so deployments cannot silently
+    /// fall back to test keys (#16).
+    fn is_synthetic(&self) -> bool {
+        false
+    }
 }
 
 /// Audit record emitted by `MemorySecretBackend` (never contains raw key material or passwords).
@@ -145,6 +152,10 @@ impl MemorySecretBackend {
 }
 
 impl SecretBackend for MemorySecretBackend {
+    fn is_synthetic(&self) -> bool {
+        true
+    }
+
     fn compute_mac(
         &self,
         tenant: &str,
@@ -439,3 +450,558 @@ fn b64url_decode(s: &str) -> Result<Vec<u8>> {
 
 /// Pure-Rust HMAC-SHA256 (RFC 2104).
 pub use crate::hash::hmac_sha256;
+
+// ============================================================================
+// Production Versioned Secret Lifecycle: Versioning, Rotation & Deactivation (#16)
+// ============================================================================
+
+/// Authorized cryptographic purpose for a versioned tenant key reference.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum KeyPurpose {
+    Mac,
+    PasswordPepper,
+    TokenIssuer,
+}
+
+/// Authorized key reference scoped by `(tenant, purpose, operation, version)`.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub struct SecretKeyRef {
+    pub tenant: String,
+    pub purpose: KeyPurpose,
+    pub operation: String,
+    pub version: u32,
+}
+
+impl SecretKeyRef {
+    pub fn new(
+        tenant: impl Into<String>,
+        purpose: KeyPurpose,
+        operation: impl Into<String>,
+        version: u32,
+    ) -> Result<Self> {
+        let tenant = tenant.into();
+        let operation = operation.into();
+        ensure!(!tenant.trim().is_empty(), "missing key tenant");
+        ensure!(!operation.trim().is_empty(), "missing key operation");
+        ensure!(version >= 1, "key version must be >= 1");
+        Ok(Self {
+            tenant,
+            purpose,
+            operation,
+            version,
+        })
+    }
+}
+
+/// Lifecycle state of an individual key version.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum KeyVersionState {
+    /// Currently used for new MACs, password hashes, and issued tokens, as well as verification.
+    Active,
+    /// Rotated out: rejected for new signing/hashing, still accepted for verifying legacy artifacts.
+    VerifyOnly,
+    /// Permanently deactivated and zeroized; rejected for all operations.
+    Deactivated,
+}
+
+/// Sanitized audit entry emitted by `VersionedSecretBackend` (never contains raw key material).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VersionedSecretAuditEntry {
+    pub tenant: String,
+    pub purpose: KeyPurpose,
+    pub operation: String,
+    pub version: Option<u32>,
+    pub message_len: usize,
+    pub allowed: bool,
+}
+
+/// Enforces production secret backend requirements, forbidding fallback to synthetic test keys (#16).
+pub struct ProductionSecretPolicy;
+
+impl ProductionSecretPolicy {
+    pub fn require_backend(
+        backend: Option<&dyn SecretBackend>,
+        allow_synthetic_dev: bool,
+    ) -> Result<&dyn SecretBackend> {
+        let Some(backend) = backend else {
+            bail!("secret backend unavailable");
+        };
+        if !allow_synthetic_dev && backend.is_synthetic() {
+            bail!("production configuration forbids fallback to synthetic test keys");
+        }
+        Ok(backend)
+    }
+}
+
+struct VersionedKeySlot {
+    state: KeyVersionState,
+    material: Vec<u8>,
+}
+
+#[derive(Default)]
+struct VersionedState {
+    unavailable: bool,
+    slots: BTreeMap<(String, KeyPurpose, String), BTreeMap<u32, VersionedKeySlot>>,
+    audit: Vec<VersionedSecretAuditEntry>,
+}
+
+/// Versioned, tenant- and purpose-scoped secret backend supporting rotation, old-version
+/// deactivation with zeroization, and backend outage fail-closed behavior (#16).
+#[derive(Default)]
+pub struct VersionedSecretBackend {
+    state: Mutex<VersionedState>,
+}
+
+impl VersionedSecretBackend {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Simulate external KMS/HSM unavailability (all operations fail closed).
+    pub fn set_unavailable(&self, unavailable: bool) {
+        self.state.lock().unwrap().unavailable = unavailable;
+    }
+
+    /// Provision an explicit key version (minimum 32 bytes for production key strength).
+    pub fn provision_version(&self, key_ref: SecretKeyRef, material: Vec<u8>) -> Result<()> {
+        ensure!(
+            material.len() >= 32,
+            "production key material must be at least 32 bytes"
+        );
+        let mut st = self.state.lock().unwrap();
+        let versions = st
+            .slots
+            .entry((key_ref.tenant, key_ref.purpose, key_ref.operation))
+            .or_default();
+        ensure!(
+            !versions.contains_key(&key_ref.version),
+            "key version already exists"
+        );
+        for slot in versions.values_mut() {
+            if slot.state == KeyVersionState::Active {
+                slot.state = KeyVersionState::VerifyOnly;
+            }
+        }
+        versions.insert(
+            key_ref.version,
+            VersionedKeySlot {
+                state: KeyVersionState::Active,
+                material,
+            },
+        );
+        Ok(())
+    }
+
+    /// Rotate `(tenant, purpose, operation)` to a new strictly higher version.
+    /// Existing active version becomes `VerifyOnly` for graceful verification until deactivated.
+    pub fn rotate_key(
+        &self,
+        tenant: &str,
+        purpose: KeyPurpose,
+        operation: &str,
+        new_material: Vec<u8>,
+    ) -> Result<u32> {
+        ensure!(
+            new_material.len() >= 32,
+            "production key material must be at least 32 bytes"
+        );
+        ensure!(!tenant.trim().is_empty(), "missing key tenant");
+        ensure!(!operation.trim().is_empty(), "missing key operation");
+        let mut st = self.state.lock().unwrap();
+        let versions = st
+            .slots
+            .entry((tenant.to_owned(), purpose, operation.to_owned()))
+            .or_default();
+        let next_ver = versions
+            .keys()
+            .next_back()
+            .copied()
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or_else(|| anyhow::anyhow!("key version overflow"))?;
+        for slot in versions.values_mut() {
+            if slot.state == KeyVersionState::Active {
+                slot.state = KeyVersionState::VerifyOnly;
+            }
+        }
+        versions.insert(
+            next_ver,
+            VersionedKeySlot {
+                state: KeyVersionState::Active,
+                material: new_material,
+            },
+        );
+        Ok(next_ver)
+    }
+
+    /// Permanently deactivate a specific key version and zeroize its bytes in memory.
+    pub fn deactivate_version(&self, key_ref: &SecretKeyRef) -> Result<bool> {
+        let mut st = self.state.lock().unwrap();
+        let Some(versions) = st.slots.get_mut(&(
+            key_ref.tenant.clone(),
+            key_ref.purpose,
+            key_ref.operation.clone(),
+        )) else {
+            return Ok(false);
+        };
+        let Some(slot) = versions.get_mut(&key_ref.version) else {
+            return Ok(false);
+        };
+        slot.state = KeyVersionState::Deactivated;
+        slot.material.fill(0);
+        slot.material.clear();
+        Ok(true)
+    }
+
+    pub fn version_state(&self, key_ref: &SecretKeyRef) -> Option<KeyVersionState> {
+        self.state
+            .lock()
+            .unwrap()
+            .slots
+            .get(&(
+                key_ref.tenant.clone(),
+                key_ref.purpose,
+                key_ref.operation.clone(),
+            ))
+            .and_then(|v| v.get(&key_ref.version))
+            .map(|s| s.state)
+    }
+
+    pub fn audit(&self) -> Vec<VersionedSecretAuditEntry> {
+        self.state.lock().unwrap().audit.clone()
+    }
+
+    fn active_key(
+        st: &mut VersionedState,
+        tenant: &str,
+        purpose: KeyPurpose,
+        operation: &str,
+        payload_len: usize,
+    ) -> Result<(u32, Vec<u8>)> {
+        if st.unavailable {
+            st.audit.push(VersionedSecretAuditEntry {
+                tenant: tenant.to_owned(),
+                purpose,
+                operation: operation.to_owned(),
+                version: None,
+                message_len: payload_len,
+                allowed: false,
+            });
+            bail!("secret backend unavailable");
+        }
+        let found = st
+            .slots
+            .get(&(tenant.to_owned(), purpose, operation.to_owned()))
+            .and_then(|versions| {
+                versions
+                    .iter()
+                    .rev()
+                    .find(|(_, slot)| slot.state == KeyVersionState::Active)
+                    .map(|(&ver, slot)| (ver, slot.material.clone()))
+            });
+        let Some((ver, key)) = found else {
+            st.audit.push(VersionedSecretAuditEntry {
+                tenant: tenant.to_owned(),
+                purpose,
+                operation: operation.to_owned(),
+                version: None,
+                message_len: payload_len,
+                allowed: false,
+            });
+            bail!("secret operation unavailable");
+        };
+        Ok((ver, key))
+    }
+
+    fn verify_key_version(
+        st: &mut VersionedState,
+        tenant: &str,
+        purpose: KeyPurpose,
+        operation: &str,
+        version: u32,
+        payload_len: usize,
+    ) -> Result<Vec<u8>> {
+        if st.unavailable {
+            st.audit.push(VersionedSecretAuditEntry {
+                tenant: tenant.to_owned(),
+                purpose,
+                operation: operation.to_owned(),
+                version: Some(version),
+                message_len: payload_len,
+                allowed: false,
+            });
+            bail!("secret backend unavailable");
+        }
+        let found = st
+            .slots
+            .get(&(tenant.to_owned(), purpose, operation.to_owned()))
+            .and_then(|versions| versions.get(&version))
+            .filter(|slot| {
+                matches!(
+                    slot.state,
+                    KeyVersionState::Active | KeyVersionState::VerifyOnly
+                )
+            })
+            .map(|slot| slot.material.clone());
+        let Some(key) = found else {
+            st.audit.push(VersionedSecretAuditEntry {
+                tenant: tenant.to_owned(),
+                purpose,
+                operation: operation.to_owned(),
+                version: Some(version),
+                message_len: payload_len,
+                allowed: false,
+            });
+            bail!("secret operation unavailable");
+        };
+        Ok(key)
+    }
+}
+
+impl SecretBackend for VersionedSecretBackend {
+    fn is_synthetic(&self) -> bool {
+        false
+    }
+
+    fn compute_mac(
+        &self,
+        tenant: &str,
+        operation: &str,
+        message: &[u8],
+    ) -> Result<[u8; MAC_BYTES]> {
+        let mut st = self.state.lock().unwrap();
+        let (ver, key) =
+            Self::active_key(&mut st, tenant, KeyPurpose::Mac, operation, message.len())?;
+        let tag = hmac_sha256(&key, message);
+        st.audit.push(VersionedSecretAuditEntry {
+            tenant: tenant.to_owned(),
+            purpose: KeyPurpose::Mac,
+            operation: operation.to_owned(),
+            version: Some(ver),
+            message_len: message.len(),
+            allowed: true,
+        });
+        Ok(tag)
+    }
+
+    fn hash_password(&self, tenant: &str, password: &[u8]) -> Result<String> {
+        ensure!(
+            !password.is_empty() && password.len() <= MAX_PASSWORD_BYTES,
+            "invalid password length"
+        );
+        let mut st = self.state.lock().unwrap();
+        let (ver, pepper) = Self::active_key(
+            &mut st,
+            tenant,
+            KeyPurpose::PasswordPepper,
+            PASSWORD_PEPPER_OP,
+            password.len(),
+        )?;
+        let counter = SALT_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let mut seed = Vec::with_capacity(pepper.len() + tenant.len() + 16);
+        seed.extend_from_slice(&pepper);
+        seed.extend_from_slice(tenant.as_bytes());
+        seed.extend_from_slice(&counter.to_le_bytes());
+        let salt_digest = crate::hash::sha256(&seed);
+        let salt = &salt_digest[..SALT_BYTES];
+        let mut peppered_salt = Vec::with_capacity(salt.len() + pepper.len());
+        peppered_salt.extend_from_slice(salt);
+        peppered_salt.extend_from_slice(&pepper);
+        let dk = pbkdf2_hmac_sha256(password, &peppered_salt, PBKDF2_ITERATIONS);
+        st.audit.push(VersionedSecretAuditEntry {
+            tenant: tenant.to_owned(),
+            purpose: KeyPurpose::PasswordPepper,
+            operation: "password_hash".to_owned(),
+            version: Some(ver),
+            message_len: password.len(),
+            allowed: true,
+        });
+        Ok(format!(
+            "v1$kv{ver}${}${}",
+            hex_encode(salt),
+            hex_encode(&dk)
+        ))
+    }
+
+    fn verify_password(&self, tenant: &str, password: &[u8], stored_hash: &str) -> Result<bool> {
+        ensure!(
+            !password.is_empty() && password.len() <= MAX_PASSWORD_BYTES,
+            "invalid password length"
+        );
+        let mut parts = stored_hash.split('$');
+        let Some("v1") = parts.next() else {
+            return Ok(false);
+        };
+        let Some(ver_tag) = parts.next() else {
+            return Ok(false);
+        };
+        let Some(ver_str) = ver_tag.strip_prefix("kv") else {
+            return Ok(false);
+        };
+        let Ok(ver) = ver_str.parse::<u32>() else {
+            return Ok(false);
+        };
+        let (Some(salt_hex), Some(dk_hex), None) = (parts.next(), parts.next(), parts.next())
+        else {
+            return Ok(false);
+        };
+        let (Some(salt), Some(expected_dk)) = (hex_decode(salt_hex), hex_decode(dk_hex)) else {
+            return Ok(false);
+        };
+        if salt.len() != SALT_BYTES || expected_dk.len() != MAC_BYTES {
+            return Ok(false);
+        }
+        let mut st = self.state.lock().unwrap();
+        let pepper = Self::verify_key_version(
+            &mut st,
+            tenant,
+            KeyPurpose::PasswordPepper,
+            PASSWORD_PEPPER_OP,
+            ver,
+            password.len(),
+        )?;
+        let mut peppered_salt = Vec::with_capacity(salt.len() + pepper.len());
+        peppered_salt.extend_from_slice(&salt);
+        peppered_salt.extend_from_slice(&pepper);
+        let actual_dk = pbkdf2_hmac_sha256(password, &peppered_salt, PBKDF2_ITERATIONS);
+        let matched = crate::hash::ct_eq(&actual_dk, &expected_dk);
+        st.audit.push(VersionedSecretAuditEntry {
+            tenant: tenant.to_owned(),
+            purpose: KeyPurpose::PasswordPepper,
+            operation: "password_verify".to_owned(),
+            version: Some(ver),
+            message_len: password.len(),
+            allowed: matched,
+        });
+        Ok(matched)
+    }
+
+    fn issue_token(
+        &self,
+        tenant: &str,
+        issuer: &str,
+        subject: &str,
+        roles: &[String],
+        issued_at_ms: i64,
+        ttl_seconds: u64,
+    ) -> Result<String> {
+        ensure!(valid_subject_id(subject), "invalid subject id");
+        ensure!(roles.len() <= 32, "too many roles");
+        for role in roles {
+            ensure!(valid_role_name(role), "invalid role name");
+        }
+        let mut st = self.state.lock().unwrap();
+        let (ver, key) = Self::active_key(
+            &mut st,
+            tenant,
+            KeyPurpose::TokenIssuer,
+            issuer,
+            subject.len(),
+        )?;
+        let exp_ms = issued_at_ms
+            .checked_add(i64::try_from(ttl_seconds.saturating_mul(1000))?)
+            .ok_or_else(|| anyhow::anyhow!("token expiry overflow"))?;
+        let payload = format!(
+            "v1\n{tenant}\n{issuer}\n{subject}\n{}\n{exp_ms}",
+            roles.join(",")
+        );
+        let payload_b64 = b64url_encode(payload.as_bytes());
+        let signing_input = format!("kv{ver}.{payload_b64}");
+        let sig = hmac_sha256(&key, signing_input.as_bytes());
+        let sig_b64 = b64url_encode(&sig);
+        st.audit.push(VersionedSecretAuditEntry {
+            tenant: tenant.to_owned(),
+            purpose: KeyPurpose::TokenIssuer,
+            operation: format!("token_issue:{issuer}"),
+            version: Some(ver),
+            message_len: subject.len(),
+            allowed: true,
+        });
+        Ok(format!("{signing_input}.{sig_b64}"))
+    }
+
+    fn verify_token(
+        &self,
+        tenant: &str,
+        issuer: &str,
+        token: &str,
+        now_ms: i64,
+    ) -> Result<SubjectContext> {
+        let mut parts = token.split('.');
+        let (Some(ver_tag), Some(payload_b64), Some(sig_b64), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            bail!("invalid token format");
+        };
+        let ver: u32 = ver_tag
+            .strip_prefix("kv")
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| anyhow::anyhow!("invalid token key version"))?;
+        let mut st = self.state.lock().unwrap();
+        let key = Self::verify_key_version(
+            &mut st,
+            tenant,
+            KeyPurpose::TokenIssuer,
+            issuer,
+            ver,
+            token.len(),
+        )?;
+        let signing_input = format!("{ver_tag}.{payload_b64}");
+        let expected_sig = hmac_sha256(&key, signing_input.as_bytes());
+        let actual_sig = b64url_decode(sig_b64)?;
+        if actual_sig.len() != MAC_BYTES || !crate::hash::ct_eq(&actual_sig, &expected_sig) {
+            st.audit.push(VersionedSecretAuditEntry {
+                tenant: tenant.to_owned(),
+                purpose: KeyPurpose::TokenIssuer,
+                operation: format!("token_verify:{issuer}"),
+                version: Some(ver),
+                message_len: token.len(),
+                allowed: false,
+            });
+            bail!("invalid token signature");
+        }
+        let payload_bytes = b64url_decode(payload_b64)?;
+        let payload = std::str::from_utf8(&payload_bytes)?;
+        let mut lines = payload.split('\n');
+        let (
+            Some("v1"),
+            Some(tok_tenant),
+            Some(tok_issuer),
+            Some(subject),
+            Some(roles_csv),
+            Some(exp_s),
+            None,
+        ) = (
+            lines.next(),
+            lines.next(),
+            lines.next(),
+            lines.next(),
+            lines.next(),
+            lines.next(),
+            lines.next(),
+        )
+        else {
+            bail!("invalid token payload");
+        };
+        ensure!(
+            tok_tenant == tenant && tok_issuer == issuer,
+            "token scope mismatch"
+        );
+        let exp_ms: i64 = exp_s.parse()?;
+        ensure!(now_ms <= exp_ms, "token expired");
+        let roles: Vec<String> = if roles_csv.is_empty() {
+            Vec::new()
+        } else {
+            roles_csv.split(',').map(ToOwned::to_owned).collect()
+        };
+        st.audit.push(VersionedSecretAuditEntry {
+            tenant: tenant.to_owned(),
+            purpose: KeyPurpose::TokenIssuer,
+            operation: format!("token_verify:{issuer}"),
+            version: Some(ver),
+            message_len: token.len(),
+            allowed: true,
+        });
+        SubjectContext::new(subject, roles)
+    }
+}
