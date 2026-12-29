@@ -1,8 +1,10 @@
 # 00 研究目标与范围
 
+**长期目标**　提升现代软件抵御大规模 AI 辅助攻击的能力。即使攻击者控制了业务模块，宿主仍应阻止跨租户访问、未经授权的数据外发和超出预算的资源使用。衡量防护效果时，观察宿主实际执行了哪些操作、数据最终到达了哪里。
+
 **研究问题**　持续替换 AI 编写的业务程序时，能否让安全关键操作始终经过一个规模可控、可审查、可验证的运行时？
 
-工作题目为 *Aegis: Preserving Security Invariants in Continuously Evolving AI-Generated Software*。研究单位是一组由同一策略约束的程序版本。当前案例是订单金额查询，长期目标是让多个行业的应用共享少量可信原语。
+工作题目为 *Aegis: Preserving Security Invariants in Continuously Evolving AI-Generated Software*。研究单位是一组由同一策略约束的程序版本。订单查询是入门示例。记录所有权、字段可见性和原子事务等规则用于检验不同应用能否共享少量可信原语。
 
 ## 两条独立的演化路径
 

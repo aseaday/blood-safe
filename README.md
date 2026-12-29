@@ -1,16 +1,24 @@
-<p align="center"><img src="docs/aegis.png" width="120" alt="Aegis"></p>
+<p align="center"><img src="docs/aegis.png" width="112" alt="Aegis"></p>
 <h1 align="center">Aegis</h1>
-<p align="center"><strong>业务代码传订单号，宿主决定它能查谁的订单。</strong></p>
-<p align="center">简体中文 · <a href="README.en.md">English</a> · <a href="docs/README.md">架构手册</a> · <a href="docs/02-threat-model.md">威胁模型</a></p>
+<p align="center">简体中文 · <a href="README.en.md">English</a> · <a href="docs/README.md">技术文档</a></p>
 
-Aegis 是一个用 Rust 编写的 WebAssembly（Wasm）运行时原型。它让你在同一套服务里运行不受信任的业务模块，同时把租户身份、数据访问和资源限制交给宿主管理。
+**Aegis 是面向 [Blood](https://github.com/anomalyco/blood) 应用的安全运行时。** 它在业务代码之外限制程序能读哪些数据、能把数据发到哪里，以及能用多少内存和计算资源。
 
-假设两家公司都在用你的订单系统。它们各自有一笔 42 号订单，只有乙公司有 99 号订单。运行[同一段查询代码](examples/orders/lib.blood)，结果应该是这样。
+街角的面包店和隔壁的花店用同一套收银系统。面包店老板打开今天的报表，发现隔壁卖花的钱也算进来了。
 
-| 订单号 | 甲公司 `alpha` | 乙公司 `beta` |
-| --- | --- | --- |
-| 42 | 1250 分 | 9800 分 |
-| 99 | `-1`（查不到） | 700 分 |
+查账时只按日期筛选，忘了选店，就会出这种错。用 Aegis 做这张报表，程序只需传日期。Aegis 根据登录账号认出是哪家店，只把这家店的销售记录交给报表程序。
+
+AI 助手可以把整段报表代码重写一遍，选店的规则仍然有效。上线后，即使有人借助 AI 攻破了报表程序，也没法通过这个接口查别家店的账。
+
+## Blood 的增量检查
+
+Blood 会复用上一次的检查结果，跳过不受改动影响的测试。[Blood 团队给过一个例子](https://github.com/anomalyco/blood#readme)，他们在 360 万行代码中改了编译器函数的一行，增量检查用了约 **0.2 秒**。完整构建还要算上编译和链接的时间。
+
+Aegis 的[构建脚本](scripts/blood-build.sh)会根据一份 YAML 清单生成 Blood 接口，再把业务代码编译成 WebAssembly（Wasm）模块。模块在沙箱里运行。每次它要读数据、用密钥签名或调用外部服务，沙箱外的 Rust 程序都会检查这次操作是否允许。
+
+## 跑一个例子
+
+下面用两家店的订单试一下。面包店（`alpha`）和花店（`beta`）都有 42 号订单，只有花店有 99 号订单。[查询函数](examples/orders/lib.blood)只接收订单号。
 
 ```blood
 @export("query")
@@ -19,30 +27,28 @@ pub fn query(id: i32) -> i64 needs { Data } {
 }
 ```
 
-关键在于 `Data.cents(id)` 只接受订单号。即使有人把代码改成永远查询 99 号，甲公司得到的仍是 `-1`。在本地服务里，宿主根据已绑定的操作系统用户确定租户，再按租户和订单号一起查询。
+这里的 `needs { Data }` 表示函数要读数据。具体能读什么，由部署时的[清单](examples/orders.yaml)决定。这个例子只允许读取当前店铺的订单，每次请求最多调用一次宿主接口。
 
-## 快速开始
+### 只装了 Rust 也能试
 
-### 1. 只用 Rust 验证租户隔离
-
-在 Linux 或 macOS 上安装支持 2024 edition 的[稳定版 Rust](https://rustup.rs/)，在仓库根目录运行以下命令。第一次运行时 Cargo 会下载依赖。
+在 Linux 或 macOS 上安装[稳定版 Rust](https://rustup.rs/)，然后在仓库根目录运行以下命令。
 
 ```sh
 cargo test --locked --test runtime tenant_is_bound_by_host
 ```
 
-看到 `tenant_is_bound_by_host ... ok` 就表示测试通过。[这个测试](tests/runtime.rs)用一组更小的数据，主动把模块改成固定读取租户 b 的 2 号订单。它检查 b 能读到 33 分，而 a 只能得到 `-1`。无需安装 Blood 或启动数据库。
+[这个测试](tests/runtime.rs)用一组更小的数据，故意把查询改成只查花店的 2 号订单。花店查到 33 分，面包店得到 `-1`。看到 `tenant_is_bound_by_host ... ok` 就说明两项结果都符合预期。
 
-### 2. 运行上面的订单示例
+### 编译并运行 Blood 示例
 
-将 [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25) 的 `blood` 可执行文件放到 `PATH` 或 `target/toolchain/blood`。还需要能编译到 wasm32 的 C 编译器。下面用 pip 把 Zig 安装到构建脚本会自动查找的目录。
+把 [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25) 加入 `PATH`，或解压到 `target/toolchain/`，确保能执行 `target/toolchain/blood`。还需要支持 wasm32 的 C 编译器。下面第一条命令把 Zig 装到脚本能找到的目录。
 
 ```sh
 python3 -m pip install --target target/toolchain/cc ziglang==0.14.1
 ./scripts/smoke.sh
 ```
 
-[脚本](scripts/smoke.sh)会编译模块并逐项核对以下结果。JSON 审计记录写入标准错误流。
+[脚本](scripts/smoke.sh)会用两家店的身份各查两次。金额以分为单位。审计日志会另外写到标准错误流。
 
 ```text
 alpha order 42 -> 1250
@@ -51,65 +57,48 @@ alpha order 99 -> -1
 beta order 99 -> 700
 ```
 
-### 3. 换一份清单，看宿主拒绝加载
+注意最后两行。对面包店来说，别人的订单和不存在的订单得到的结果一样。
 
-保留刚编译好的模块，改用[只允许计算的清单](examples/compute.yaml)检查它。
+### 换一份清单
+
+再用[只允许计算的清单](examples/compute.yaml)检查刚才的模块。
 
 ```sh
 target/debug/aegis-sdk check examples/compute.yaml target/orders.wasm
 ```
 
-**预期命令失败。** 模块需要导入订单查询函数，清单没有授予这项权限。SDK 可以提前发现问题，运行时加载模块时也会独立检查。
+**这条命令应该失败。** 模块需要查询订单，新清单没有开放这个接口。即使跳过这一步，Aegis 加载模块时也会重新检查。
 
-## 权限如何生效
+## 数据外发
 
-[订单清单](examples/orders.yaml)由部署者提供。它允许按租户只读订单，并把每次请求限制为一次宿主调用。启动函数如果用掉了这次机会，查询函数就不能再读一次。
+面包店的 42 号订单是 12 元 5 角。[这条测试](tests/flow.rs)让程序查出金额，再把它发到一个只允许接收公开数据的接口。
 
-```yaml
-application: orders
-capabilities:
-  database:
-    resources: [orders]
-    operations: [read]
-    isolation: tenant
-  compute:
-    memory_pages: 128
-    fuel: 100000
-    host_calls: 1
-    timeout_ms: 2000
-```
+程序发的只有 `1250` 这个数字，连订单号都没带。Aegis 知道这次请求读过订单，照样拦下了这条消息。测试最后确认，接收方一条消息也没收到。
 
-`memory_pages` 限制 Wasm 线性内存，128 页相当于 8 MiB。`fuel` 限制计算量，防止死循环耗尽资源。原生命令行工具还会监督工作进程的运行时间。
+## 形式化验证
 
-[commerce 示例](examples/commerce/)展示了四类操作。每一类都需要清单单独授权。
+Aegis 把查询次数记在请求上。同一次请求中，前一个模块用掉了唯一一次查询机会，换个模块也不能再查。
 
-| Blood 接口 | 宿主负责什么 |
-| --- | --- |
-| `Data.cents` | 按当前租户查订单，金额以分为单位 |
-| `Secret.mac` | 用宿主保管的密钥计算 HMAC，模块只拿到结果 |
-| `Network.call` | 只接受预先配置的操作名，检查数据是否允许发往目标 |
-| `Storage.put/get/delete` | 隔离租户对象，执行配额，保留数据的敏感标签 |
+仓库用 [Verus](verification/verus/grant_core.rs) 给核心规则建立了数学模型，并写出了以下性质的证明。
 
-**能查订单，也能调用外部接口，就能把订单发出去吗？** 还需要一条允许这种数据流向的规则。即使查询没有命中，宿主也会标记本次请求。[信息流测试](tests/flow.rs)会检查模拟接收端实际收到的消息数是否为零。
+- 换模块时，所属租户、剩余额度、到期时间和敏感标记保持不变。
+- 把额度分给子任务后，两边的额度加起来仍等于原来的总数。
+- 授权撤销或过期后，不能继续读取数据或交付结果。
+- 请求一旦带上订单敏感标记，普通公共出口就会拒绝发送。
 
-## 继续探索
+[差分测试](tests/formal_model.rs)让参考模型和实际实现执行相同的操作，再比较结果。证明只覆盖模型中的规则。配置写得太宽、业务算错金额，或宿主本身被攻破，都超出了这些证明的范围。
 
-| 目标 | 从这里开始 |
-| --- | --- |
-| 运行本地服务 | 完成第 2 步后运行 `./scripts/service-smoke.sh`。需要 SQLite 命令行工具、Unix 套接字和受支持的进程隔离机制。CLI 里的租户参数只用于演示，服务使用系统用户身份并将审计写入 SQLite。 |
-| 编写业务模块 | 对照 [Blood SDK](docs/09-blood-sdk.md) 和[清单规范](docs/05-manifest-spec.md)，运行 `./scripts/blood-build.sh commerce` 构建多文件示例。 |
-| 研究独立镜像 | 查看 [Hermit 构建流程](docs/11-builder.md)、[基准方法](docs/14-benchmarks.md)和 [ARM64 镜像实测数据](benchmarks/hermit-abi-v2-linux-x86_64.json)。 |
-| 检查安全假设 | 阅读[安全不变量](docs/03-security-invariants.md)，对照 [Verus 证明](verification/verus/)和[验证脚本](scripts/verify-verus.sh)。 |
+## 项目现状
 
-## 使用边界
+Aegis 目前是研究原型。示例用测试密钥和模拟网络。命令行演示允许手动指定店铺，[本地服务](scripts/service-smoke.sh)则根据操作系统用户确定身份，把审计记录写入 SQLite。接入真实密钥和外部服务前，请先阅读[威胁模型](docs/02-threat-model.md)。
 
-Aegis 目前适合研究和原型验证。示例使用合成密钥和内存模拟的网络，数据库接口只演示订单读取。Hermit 镜像完成内置检查后就关机。真实密钥管理、外部网络和常驻服务需要额外集成与验证。形式化证明只覆盖部分规则，侧信道不在当前保证范围内。
+- 写自己的应用可以从 [Blood SDK](docs/09-blood-sdk.md)、[清单说明](docs/05-manifest-spec.md)和 [commerce 示例](examples/commerce/)开始。
+- 研究运行时可以看[架构设计](docs/01-architecture.md)、[安全规则与证据](docs/03-security-invariants.md)和 [Hermit 镜像基准](docs/14-benchmarks.md)。
+- 想复核证明，可以查看[验证脚本](scripts/verify-verus.sh)。普通 Rust 测试不会运行 Verus。
 
-## 参与贡献
+## 参与开发
 
-RealWorld、Ghost 和 ERP 应用、专用网关及依赖业务清单的测试已迁入独立仓库 `blood-safe-conformance`。将两个仓库放在同一父目录下，按照验证仓库的 README 运行端到端测试。
-
-欢迎从一个能复现问题的测试开始。涉及权限时，请同时展示允许和拒绝的情况，并检查宿主实际读取或发送了什么。提交前在仓库根目录运行以下检查。完整测试需要本地 Unix 套接字。
+修改安全规则时，请附上一个允许操作的例子和一个拒绝操作的例子。检查宿主到底读了什么、发了什么。完整测试需要本地 Unix 套接字。
 
 ```sh
 cargo fmt --check
@@ -117,4 +106,4 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-[开发指南](AGENTS.md) · [架构决策](docs/adr/README.md) · [运行时源码](src/runtime.rs)
+RealWorld、Ghost 和 ERP 的端到端测试在独立仓库 `blood-safe-conformance` 中。把两个仓库放在同一父目录下，按该仓库的 README 运行。
