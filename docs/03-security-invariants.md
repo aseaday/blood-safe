@@ -34,3 +34,13 @@ I02 允许已授权租户看到自己的订单。若同一程序还能向第三�
 - 密钥引用按 `(tenant, purpose, operation, version)` 显式授权（[`SecretKeyRef`](../src/secret.rs)），最小生产密钥长度 32 字节。
 - `ProductionSecretPolicy::require_backend(backend, allow_synthetic_dev=false)` 拒绝缺失后端以及任何 `is_synthetic() == true` 的内存测试密钥（如 `MemorySecretBackend`），禁止生产环境静默回退到测试密钥。
 - `VersionedSecretBackend` 支持无中断轮换（旧版本降级为 `VerifyOnly`，新版本成为 `Active`）、显式停用（`Deactivated` 并内存清零 `fill(0)`）以及后端不可用 fail-closed；客体响应、错误消息与 `VersionedSecretAuditEntry` 审计均不包含原始密钥或明文口令（见 [`tests/secret_lifecycle.rs`](../tests/secret_lifecycle.rs)）。
+
+## 各阶段宿主资源限制与全程超时（#19）
+
+| 阶段 | 资源 / 耗时限制 | 执行方 | 配置方式 |
+|---|---|---|---|
+| **请求帧解析（HTTP / Unix IPC）** | Header ≤ 8 KiB / 64 行，Body ≤ `max_request_bytes`（≤ 64 KiB），Socket 读写超时绑定 `req_deadline` | `HttpGatewayServer` / `service.rs` | `capabilities.http.max_request_bytes`、`compute.timeout_ms` |
+| **Wasm 解析与静态校验** | 模块体积 ≤ `MAX_MODULE_BYTES`（4 MiB），单表/单内存上限校验 | `abi::validate` + `worker::bounded` | 常量 `MAX_MODULE_BYTES`、`compute.memory_pages` |
+| **实例化与客体执行** | 线性内存 ≤ `memory_pages × 64 KiB`，表项有界，指令 `fuel` 精确上限，宿主调用数 `host_calls` 原子预算 | `wasmi` `StoreLimits` + `Grant` | `capabilities.compute.{memory_pages,fuel,host_calls}` |
+| **宿主 I/O 与后端阻塞取消** | 全程共享同一 `Grant::with_deadline(req_deadline)`（仅可收紧、不可延长）；`run_with_hard_deadline` 触发协作取消信号并在截止时间立即返回，拒绝迟到成功响应 | `Grant::time_left` / `defense::run_with_hard_deadline` / `GuardedHttpNetworkAdapter` | `capabilities.compute.timeout_ms`、`GuardedHttpConfig.timeout` |
+| **工作进程回收** | `broker` 超时或异常返回后，`supervise` 立即 `child.kill()` + `child.wait()` 同步回收子进程（零僵尸）；Linux worker 另设 `RLIMIT_AS=512 MiB` 与 `RLIMIT_CORE=0` | `src/main.rs::supervise` + `src/isolation.rs` | `compute.isolate: true`、`compute.timeout_ms` |

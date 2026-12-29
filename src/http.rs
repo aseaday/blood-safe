@@ -207,7 +207,7 @@ pub mod gateway {
     use anyhow::{Result, bail, ensure};
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::{SocketAddr, TcpListener, TcpStream};
-    use std::time::Duration;
+    use std::time::Instant;
 
     const MAX_HEADER_BYTES: usize = 8192;
     const MAX_HEADER_LINES: usize = 64;
@@ -228,6 +228,7 @@ pub mod gateway {
             429 => "Too Many Requests",
             500 => "Internal Server Error",
             503 => "Service Unavailable",
+            504 => "Gateway Timeout",
             _ => "Status",
         }
     }
@@ -508,8 +509,10 @@ pub mod gateway {
         /// Handle a single incoming HTTP connection and return whether a Wasm guest executed.
         pub fn serve_one(&self) -> Result<bool> {
             let (mut stream, _) = self.listener.accept()?;
-            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-            let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+            let timeout = self.policy.timeout();
+            let req_deadline = Instant::now() + timeout;
+            let _ = stream.set_read_timeout(Some(timeout));
+            let _ = stream.set_write_timeout(Some(timeout));
 
             let parsed = parse_http_request(&mut stream, self.policy.http_max_request_bytes())?;
             let ParsedHttpRequest {
@@ -669,7 +672,8 @@ pub mod gateway {
                     None
                 };
 
-            let mut grant = Grant::new(self.policy, self.tenant, self.orders)?;
+            let mut grant =
+                Grant::new(self.policy, self.tenant, self.orders)?.with_deadline(req_deadline);
             if let Some((session, resolver)) = bound_session {
                 grant = grant.with_session(session, resolver)?;
             }
@@ -721,18 +725,19 @@ pub mod gateway {
                     Ok(true)
                 }
                 Err(err) => {
-                    let is_flow_denied = err
-                        .to_string()
-                        .contains("http response denied by information flow policy");
-                    let (status, body, outcome) = if is_flow_denied {
-                        (
-                            403,
-                            br#"{"error":"response_flow_denied"}"#.to_vec(),
-                            "flow_denied",
-                        )
-                    } else {
-                        (500, br#"{"error":"request_failed"}"#.to_vec(), "error")
-                    };
+                    let msg = err.to_string();
+                    let (status, body, outcome) =
+                        if msg.contains("http response denied by information flow policy") {
+                            (
+                                403,
+                                br#"{"error":"response_flow_denied"}"#.to_vec(),
+                                "flow_denied",
+                            )
+                        } else if msg.contains("wall clock timeout") {
+                            (504, br#"{"error":"request_timeout"}"#.to_vec(), "timeout")
+                        } else {
+                            (500, br#"{"error":"request_failed"}"#.to_vec(), "error")
+                        };
                     if let Some(audit) = self.audit {
                         let _ = audit.record(HttpAuditRecord {
                             tenant: self.tenant.to_owned(),

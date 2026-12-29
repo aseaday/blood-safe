@@ -117,6 +117,7 @@ fn handle(
     limiter: &aegis::defense::RateLimiter,
     path: &str,
 ) -> Result<i64> {
+    let req_deadline = std::time::Instant::now() + policy.timeout();
     let uid = peer_uid(stream)?;
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
@@ -148,7 +149,7 @@ fn handle(
     }
     let mut bytes = [0; 4];
     stream.read_exact(&mut bytes)?;
-    let grant = Grant::with_store(policy, &tenant, &db)?;
+    let grant = Grant::with_store(policy, &tenant, &db)?.with_deadline(req_deadline);
     query(
         yaml,
         module,

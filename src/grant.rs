@@ -162,6 +162,19 @@ impl<'a> Grant<'a> {
         self.tenant
     }
 
+    /// Tighten this grant's wall-clock deadline to an earlier end-to-end request deadline (#19).
+    /// Never extends the deadline beyond `policy.timeout()`.
+    pub fn with_deadline(mut self, deadline: Instant) -> Self {
+        if deadline < self.deadline {
+            self.deadline = deadline;
+        }
+        self
+    }
+
+    pub fn deadline(&self) -> Instant {
+        self.deadline
+    }
+
     pub fn subject(&self) -> Option<&SubjectContext> {
         self.subject.as_ref()
     }

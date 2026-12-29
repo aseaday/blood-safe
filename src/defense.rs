@@ -405,3 +405,44 @@ impl EgressGuard {
         Ok(host)
     }
 }
+
+// ============================================================================
+// 4. Unified End-to-End Request Deadline & Slow-Backend Cancellation (#19)
+// ============================================================================
+
+/// Execute a potentially blocking host/backend closure under a hard wall-clock `deadline`.
+/// Returns immediately on timeout without waiting for a wedged backend, guarantees no late
+/// success result is delivered to the caller, and signals `cancelled` so cooperative backends
+/// can abort early and release resources (#19).
+pub fn run_with_hard_deadline<T, F>(deadline: std::time::Instant, work: F) -> Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce(Arc<std::sync::atomic::AtomicBool>) -> Result<T> + Send + 'static,
+{
+    let remaining = deadline
+        .checked_duration_since(std::time::Instant::now())
+        .ok_or_else(|| anyhow::anyhow!("wall clock timeout"))?;
+    let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cancel_worker = Arc::clone(&cancelled);
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("aegis-deadline-work".to_owned())
+        .spawn(move || {
+            let res = work(cancel_worker);
+            let _ = tx.send(res);
+        })?;
+    match rx.recv_timeout(remaining) {
+        Ok(res) => {
+            ensure!(std::time::Instant::now() <= deadline, "wall clock timeout");
+            res
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            cancelled.store(true, std::sync::atomic::Ordering::Release);
+            bail!("wall clock timeout")
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            cancelled.store(true, std::sync::atomic::Ordering::Release);
+            bail!("bounded host task aborted unexpectedly")
+        }
+    }
+}
