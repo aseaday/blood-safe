@@ -43,7 +43,9 @@ pub use data::{
 };
 pub use grant::{Grant, Order, OrderStore};
 #[cfg(feature = "http")]
-pub use http::{HttpRequest, HttpResponse, HttpRunStats};
+pub use http::{
+    HttpAuditRecord, HttpAuditSink, HttpRequest, HttpResponse, HttpRunStats, MemoryHttpAuditSink,
+};
 pub use policy::{
     DataCollectionPolicy, DataDeclassificationPolicy, DataOp, FlowSourceSpec, HttpMethod,
     HttpRouteAuth, HttpRoutePolicy, MAX_DATA_QUERY_LIMIT, MAX_DATA_RECORD_BYTES, MAX_DATA_TX_OPS,
@@ -384,6 +386,7 @@ impl Grant<'_> {
             runtime::execute_http_with_metrics(self.policy, wasm, host)?;
         ensure!(code == 0, "guest http handler aborted with status {code}");
         self.time_left()?;
+        self.check_http_response_flow(route)?;
         let response = host.exchange.take_response()?;
         Ok(HttpRunStats {
             response,

@@ -7,10 +7,62 @@
 //!   and the grant passes its post-execution `time_left()` check (fail-closed).
 
 use crate::policy::{HttpMethod, MAX_HTTP_IO_BYTES};
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const MAX_HTTP_QUERY_BYTES: usize = 4096;
 pub const MAX_HTTP_PATH_BYTES: usize = 256;
+
+/// Structured HTTP audit entry written before a successful response is delivered (#14).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HttpAuditRecord {
+    pub tenant: String,
+    pub subject: Option<String>,
+    pub method: HttpMethod,
+    pub path: String,
+    pub status: u16,
+    pub host_calls_used: u32,
+    pub outcome: String,
+}
+
+/// Host-side audit sink for HTTP gateway requests (#14).
+/// When attached via `HttpGatewayServer::with_audit`, audit persistence must succeed
+/// BEFORE a successful response is written to the client socket (fail-closed I06 semantics).
+pub trait HttpAuditSink: Sync {
+    fn record(&self, entry: HttpAuditRecord) -> Result<()>;
+}
+
+/// In-memory HTTP audit sink with deterministic fault injection for testing.
+#[derive(Default)]
+pub struct MemoryHttpAuditSink {
+    entries: Mutex<Vec<HttpAuditRecord>>,
+    fail: AtomicBool,
+}
+
+impl MemoryHttpAuditSink {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn set_failing(&self, failing: bool) {
+        self.fail.store(failing, Ordering::SeqCst);
+    }
+
+    pub fn records(&self) -> Vec<HttpAuditRecord> {
+        self.entries.lock().unwrap().clone()
+    }
+}
+
+impl HttpAuditSink for MemoryHttpAuditSink {
+    fn record(&self, entry: HttpAuditRecord) -> Result<()> {
+        if self.fail.load(Ordering::SeqCst) {
+            bail!("simulated http audit sink failure");
+        }
+        self.entries.lock().unwrap().push(entry);
+        Ok(())
+    }
+}
 
 /// Validated structured HTTP request passed into a trusted `Grant::handle_http` call.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -136,7 +188,10 @@ pub mod gateway {
     //! Minimal trusted HTTP/1.1 gateway built solely on `std::net` (zero extra dependencies).
     //! Enforces header bounds, route allowlist, and request body limits before instantiating Wasm.
 
-    use super::{HttpRequest, HttpResponse, MAX_HTTP_PATH_BYTES, MAX_HTTP_QUERY_BYTES};
+    use super::{
+        HttpAuditRecord, HttpAuditSink, HttpRequest, HttpResponse, MAX_HTTP_PATH_BYTES,
+        MAX_HTTP_QUERY_BYTES,
+    };
     use crate::clock::{ClockBackend, SystemClock};
     #[cfg(all(feature = "data", not(target_os = "hermit")))]
     use crate::data::DataBackend;
@@ -169,7 +224,9 @@ pub mod gateway {
             409 => "Conflict",
             413 => "Payload Too Large",
             422 => "Unprocessable Entity",
+            429 => "Too Many Requests",
             500 => "Internal Server Error",
+            503 => "Service Unavailable",
             _ => "Status",
         }
     }
@@ -325,6 +382,7 @@ pub mod gateway {
         #[cfg(feature = "secrets")]
         token_issuer: Option<&'a str>,
         clock: Option<&'a dyn ClockBackend>,
+        audit: Option<&'a dyn HttpAuditSink>,
     }
 
     impl<'a> HttpGatewayServer<'a> {
@@ -359,6 +417,7 @@ pub mod gateway {
                 #[cfg(feature = "secrets")]
                 token_issuer: None,
                 clock: None,
+                audit: None,
             })
         }
 
@@ -394,6 +453,13 @@ pub mod gateway {
 
         pub fn with_clock(mut self, clock: &'a dyn ClockBackend) -> Self {
             self.clock = Some(clock);
+            self
+        }
+
+        /// Attach a fail-closed HTTP audit sink (#14). When set, audit persistence must succeed
+        /// BEFORE a successful HTTP response is delivered to the client.
+        pub fn with_audit(mut self, audit: &'a dyn HttpAuditSink) -> Self {
+            self.audit = Some(audit);
             self
         }
 
@@ -528,6 +594,10 @@ pub mod gateway {
                 }
             }
 
+            let req_method = req.method;
+            let req_path = req.path.clone();
+            let subject_id = subject.as_ref().map(|ctx| ctx.subject_id().to_owned());
+
             let mut grant = Grant::new(self.policy, self.tenant, self.orders)?;
             if let Some(ctx) = subject {
                 grant = grant.with_subject(ctx);
@@ -553,14 +623,54 @@ pub mod gateway {
             }
             match grant.handle_http(self.wasm, req) {
                 Ok(stats) => {
+                    if let Some(audit) = self.audit
+                        && audit
+                            .record(HttpAuditRecord {
+                                tenant: self.tenant.to_owned(),
+                                subject: subject_id,
+                                method: req_method,
+                                path: req_path,
+                                status: stats.response.status,
+                                host_calls_used: stats.host_calls_used,
+                                outcome: "ok".to_owned(),
+                            })
+                            .is_err()
+                    {
+                        let resp = HttpResponse {
+                            status: 503,
+                            body: br#"{"error":"audit_unavailable"}"#.to_vec(),
+                        };
+                        let _ = write_http_response(&mut stream, &resp);
+                        return Ok(true);
+                    }
                     write_http_response(&mut stream, &stats.response)?;
                     Ok(true)
                 }
-                Err(_) => {
-                    let resp = HttpResponse {
-                        status: 500,
-                        body: br#"{"error":"request_failed"}"#.to_vec(),
+                Err(err) => {
+                    let is_flow_denied = err
+                        .to_string()
+                        .contains("http response denied by information flow policy");
+                    let (status, body, outcome) = if is_flow_denied {
+                        (
+                            403,
+                            br#"{"error":"response_flow_denied"}"#.to_vec(),
+                            "flow_denied",
+                        )
+                    } else {
+                        (500, br#"{"error":"request_failed"}"#.to_vec(), "error")
                     };
+                    if let Some(audit) = self.audit {
+                        let _ = audit.record(HttpAuditRecord {
+                            tenant: self.tenant.to_owned(),
+                            subject: subject_id,
+                            method: req_method,
+                            path: req_path,
+                            status,
+                            host_calls_used: grant.host_calls_used(),
+                            outcome: outcome.to_owned(),
+                        });
+                    }
+                    let resp = HttpResponse { status, body };
                     let _ = write_http_response(&mut stream, &resp);
                     Ok(true)
                 }

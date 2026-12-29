@@ -59,6 +59,7 @@ pub struct Grant<'a> {
     remaining: AtomicU32,
     #[cfg(feature = "network")]
     network_remaining: AtomicU32,
+    flow_gate: Mutex<()>,
     sources: Mutex<BTreeSet<FlowSource>>,
 }
 
@@ -152,6 +153,7 @@ impl<'a> Grant<'a> {
             remaining: policy.compute.host_calls.into(),
             #[cfg(feature = "network")]
             network_remaining: policy.network_max_calls().into(),
+            flow_gate: Mutex::new(()),
             sources: Mutex::new(initial_sources),
         })
     }
@@ -177,8 +179,42 @@ impl<'a> Grant<'a> {
         self.sources.lock().unwrap().clone()
     }
 
+    /// Atomically merge a provenance source under `flow_gate` so no concurrent egress
+    /// (`network_call` or HTTP response delivery) can overlap with taint transitions.
     pub(crate) fn record_source(&self, source: FlowSource) {
+        let _gate = self.flow_gate.lock().unwrap();
         self.sources.lock().unwrap().insert(source);
+    }
+
+    #[cfg(feature = "storage")]
+    pub(crate) fn record_sources<I>(&self, extra: I)
+    where
+        I: IntoIterator<Item = FlowSource>,
+    {
+        let _gate = self.flow_gate.lock().unwrap();
+        let mut guard = self.sources.lock().unwrap();
+        for src in extra {
+            guard.insert(src);
+        }
+    }
+
+    #[cfg(feature = "http")]
+    pub(crate) fn check_http_response_flow(
+        &self,
+        route: &crate::policy::HttpRoutePolicy,
+    ) -> Result<()> {
+        if route.allow_sources.is_empty() {
+            return Ok(());
+        }
+        let _gate = self.flow_gate.lock().unwrap();
+        let sources = self.sources();
+        for src in &sources {
+            ensure!(
+                route.allows_response_source(self.tenant, src),
+                "http response denied by information flow policy"
+            );
+        }
+        Ok(())
     }
 
     pub fn revoke(&self) {
@@ -271,8 +307,10 @@ impl<'a> Grant<'a> {
             .network
             .ok_or_else(|| anyhow::anyhow!("network backend unavailable"))?;
 
-        // Evaluate flow control atomically against the current conservative source set before
-        // reserving budgets or invoking the transport backend.
+        // Serialize egress evaluation + transport invocation against concurrent taint-recording
+        // operations on a shared Grant so no disallowed FlowSource can enter mid-flight (#14).
+        let _gate = self.flow_gate.lock().unwrap();
+        self.time_left()?;
         let sources = self.sources();
         for src in &sources {
             ensure!(
@@ -295,6 +333,7 @@ impl<'a> Grant<'a> {
             sources,
         };
         let response = backend.call(record)?;
+        drop(_gate);
         ensure!(
             response.len() <= op.max_response_bytes,
             "network response exceeds max_response_bytes"
@@ -322,12 +361,8 @@ impl<'a> Grant<'a> {
                 obj.bytes.len() <= self.policy.storage_max_object_bytes(),
                 "stored object exceeds max_object_bytes"
             );
-            // Inherit all provenance labels stored with this object.
-            let mut guard = self.sources.lock().unwrap();
-            for src in obj.sources {
-                guard.insert(src);
-            }
-            drop(guard);
+            // Inherit all provenance labels stored with this object atomically under flow_gate.
+            self.record_sources(obj.sources);
             self.time_left()?;
             return Ok(Some(obj.bytes));
         }

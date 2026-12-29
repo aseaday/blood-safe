@@ -15,7 +15,7 @@
 | 条件导入（ABI v2 / ADR 0013） | `env.aegis_storage_put` | `(i32,i32,i32,i32) → i32` | 租户逻辑键 + 载荷（上限 `max_object_bytes` ≤ 64 KiB）→ 校验 `write_roles`、原子配额预留并持久化当前来源标签，返回版本号 |
 | 条件导入（ABI v2 / ADR 0013） | `env.aegis_storage_delete` | `(i32,i32) → i32` | 租户逻辑键 → 校验 `write_roles`、删除对象并释放配额，返回 1 或 0 |
 | 条件导入（ABI v3） | `env.aegis_http_method` / `path` / `query` / `body` | `(i32,i32) → i32` | 拉取经路由白名单与体积校验的只读请求字段（上限 `max_request_bytes` ≤ 64 KiB） |
-| 条件导入（ABI v3） | `env.aegis_http_respond` | `(i32,i32,i32) → i32` | 一次性暂存状态码（200–599）与响应体（上限 `max_response_bytes` ≤ 64 KiB）；重复提交或越界即 trap |
+| 条件导入（ABI v3） | `env.aegis_http_respond` | `(i32,i32,i32) → i32` | 一次性暂存状态码（200–599）与响应体（上限 `max_response_bytes` ≤ 64 KiB）；客体返回 `0` 后还需通过路由 `allow_sources` 信息流检查与可选 `HttpAuditSink` 落盘才交付客户端（否则 `403`/`503`） |
 | 条件导入（ADR 0009） | `env.aegis_identity_subject` / `roles` | `(i32,i32) → i32` | 只读获取可信宿主绑定的已认证主体 ID 或逗号分隔角色列表（匿名返回 `0`） |
 | 条件导入（ADR 0009） | `env.aegis_clock_now_ms` | `() → i64` | 返回按 `resolution_ms`（≥ 100 ms）向下取整的粗粒度时间戳 |
 | 条件导入（ADR 0009） | `env.aegis_secret_password_hash` / `verify` | `(i32,i32,i32,i32) → i32` | 宿主侧租户隔离加盐 PBKDF2-HMAC-SHA256 哈希与常量时间校验（原始 pepper 不出宿主） |

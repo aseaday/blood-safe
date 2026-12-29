@@ -285,6 +285,7 @@ pub enum FlowSourceSpec {
     Public,
     TenantOrders,
     TenantStorage,
+    TenantData,
     SecretDerived,
     Declassified(String),
 }
@@ -301,8 +302,8 @@ impl<'de> serde::Deserialize<'de> for FlowSourceSpec {
 
             fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
                 f.write_str(
-                    "one of 'public', 'tenant_orders', 'tenant_storage', 'secret_derived', \
-                     'declassified:<rule>', or { declassified: <rule> }",
+                    "one of 'public', 'tenant_orders', 'tenant_storage', 'tenant_data', \
+                     'secret_derived', 'declassified:<rule>', or { declassified: <rule> }",
                 )
             }
 
@@ -314,6 +315,7 @@ impl<'de> serde::Deserialize<'de> for FlowSourceSpec {
                     "public" => Ok(FlowSourceSpec::Public),
                     "tenant_orders" => Ok(FlowSourceSpec::TenantOrders),
                     "tenant_storage" => Ok(FlowSourceSpec::TenantStorage),
+                    "tenant_data" => Ok(FlowSourceSpec::TenantData),
                     "secret_derived" => Ok(FlowSourceSpec::SecretDerived),
                     other => {
                         if let Some(rule) = other.strip_prefix("declassified:")
@@ -327,6 +329,7 @@ impl<'de> serde::Deserialize<'de> for FlowSourceSpec {
                                 "public",
                                 "tenant_orders",
                                 "tenant_storage",
+                                "tenant_data",
                                 "secret_derived",
                                 "declassified:<rule>",
                             ],
@@ -465,6 +468,8 @@ struct RawHttpRoute {
     auth: HttpRouteAuth,
     #[serde(default)]
     required_roles: Vec<String>,
+    #[serde(default)]
+    allow_sources: Vec<FlowSourceSpec>,
 }
 
 fn default_http_io_bytes() -> usize {
@@ -487,6 +492,7 @@ pub struct HttpRoutePolicy {
     pub path: String,
     pub auth: HttpRouteAuth,
     pub required_roles: Vec<String>,
+    pub allow_sources: Vec<FlowSourceSpec>,
 }
 
 impl HttpRoutePolicy {
@@ -529,6 +535,52 @@ impl HttpRoutePolicy {
         roles
             .iter()
             .any(|role| self.required_roles.iter().any(|req| req == role))
+    }
+
+    /// Host-enforced M1 information-flow check for HTTP response delivery (#14).
+    /// When `allow_sources` is non-empty, every accumulated provenance source on the request
+    /// Grant must be explicitly permitted before the staged HTTP response may be delivered.
+    pub fn allows_response_source(&self, tenant: &str, source: &FlowSource) -> bool {
+        if self.allow_sources.is_empty() {
+            return true;
+        }
+        allows_flow_sources(&self.allow_sources, tenant, source)
+    }
+}
+
+pub(crate) fn allows_flow_sources(
+    allow_sources: &[FlowSourceSpec],
+    tenant: &str,
+    source: &FlowSource,
+) -> bool {
+    match source {
+        FlowSource::PublicInput => allow_sources.contains(&FlowSourceSpec::Public),
+        FlowSource::TenantData {
+            tenant: src_tenant,
+            resource,
+        } => {
+            src_tenant == tenant
+                && match resource.as_str() {
+                    "orders" => allow_sources.contains(&FlowSourceSpec::TenantOrders),
+                    "storage" => allow_sources.contains(&FlowSourceSpec::TenantStorage),
+                    other if other.starts_with("data:") => {
+                        allow_sources.contains(&FlowSourceSpec::TenantData)
+                    }
+                    _ => false,
+                }
+        }
+        FlowSource::SecretDerived {
+            tenant: src_tenant, ..
+        } => src_tenant == tenant && allow_sources.contains(&FlowSourceSpec::SecretDerived),
+        FlowSource::Declassified {
+            tenant: src_tenant,
+            rule,
+        } => {
+            src_tenant == tenant
+                && allow_sources
+                    .iter()
+                    .any(|spec| matches!(spec, FlowSourceSpec::Declassified(r) if r == rule))
+        }
     }
 }
 
@@ -601,35 +653,7 @@ impl NetworkOperationPolicy {
     }
 
     pub fn allows_source(&self, tenant: &str, source: &FlowSource) -> bool {
-        match source {
-            FlowSource::PublicInput => self.allow_sources.contains(&FlowSourceSpec::Public),
-            FlowSource::TenantData {
-                tenant: src_tenant,
-                resource,
-            } => {
-                src_tenant == tenant
-                    && match resource.as_str() {
-                        "orders" => self.allow_sources.contains(&FlowSourceSpec::TenantOrders),
-                        "storage" => self.allow_sources.contains(&FlowSourceSpec::TenantStorage),
-                        _ => false,
-                    }
-            }
-            FlowSource::SecretDerived {
-                tenant: src_tenant, ..
-            } => {
-                src_tenant == tenant && self.allow_sources.contains(&FlowSourceSpec::SecretDerived)
-            }
-            FlowSource::Declassified {
-                tenant: src_tenant,
-                rule,
-            } => {
-                src_tenant == tenant
-                    && self
-                        .allow_sources
-                        .iter()
-                        .any(|spec| matches!(spec, FlowSourceSpec::Declassified(r) if r == rule))
-            }
-        }
+        allows_flow_sources(&self.allow_sources, tenant, source)
     }
 }
 
@@ -1252,11 +1276,24 @@ impl Manifest {
                         required_roles.push(role);
                     }
                 }
+                ensure!(
+                    route.allow_sources.len() <= 16,
+                    "too many http route allow_sources"
+                );
+                for src in &route.allow_sources {
+                    if let FlowSourceSpec::Declassified(rule_name) = src {
+                        ensure!(
+                            data.declassifications.iter().any(|d| d.name == *rule_name),
+                            "http route references undeclared declassification rule '{rule_name}'"
+                        );
+                    }
+                }
                 http.routes.push(HttpRoutePolicy {
                     method: route.method,
                     path: route.path,
                     auth: route.auth,
                     required_roles,
+                    allow_sources: route.allow_sources,
                 });
             }
             http.max_request_bytes = raw.max_request_bytes;
