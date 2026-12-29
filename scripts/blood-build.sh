@@ -57,7 +57,7 @@ done
 )
 
 export AEGIS_IMPORTS="$stage/package/imports.txt"
-if grep -q '"abi": 2' "$stage/package/contract.json"; then
+if grep -Eq '"abi":[[:space:]]*[23]' "$stage/package/contract.json"; then
     export AEGIS_EXPORT_MEMORY=1
 else
     export AEGIS_EXPORT_MEMORY=0

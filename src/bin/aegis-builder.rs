@@ -12,6 +12,27 @@ fn plan(policy: &Manifest, wasm: &[u8]) -> Result<Vec<&'static str>> {
         !policy.requires_worker(),
         "native process isolation is unavailable on Hermit"
     );
+    ensure!(
+        !policy.uses_http(),
+        "http gateway is not yet supported on Hermit"
+    );
+    ensure!(
+        !policy.uses_identity() && !policy.uses_clock(),
+        "identity and clock primitives are not yet supported on Hermit"
+    );
+    ensure!(
+        !policy.secrets_password_auth() && !policy.uses_token_issuers(),
+        "password auth and token issuers are not yet supported on Hermit"
+    );
+    ensure!(
+        !policy.uses_data(),
+        "declarative data primitive is not yet supported on Hermit"
+    );
+    ensure!(
+        policy.storage_max_object_bytes() <= aegis::MAX_IO_BYTES
+            && policy.storage_write_roles().is_empty(),
+        "large storage objects (>4096 bytes) and storage write_roles are not yet supported on Hermit"
+    );
     aegis::abi::validate(policy, wasm)?;
     let mut features = vec![];
     if policy.reads_orders() {
@@ -213,6 +234,165 @@ mod tests {
         assert_eq!(
             select(commerce, commerce_wat).unwrap(),
             vec!["orders", "secrets", "network", "storage"]
+        );
+        let http_yaml = r#"
+application: cms
+capabilities:
+  http:
+    routes:
+      - method: GET
+        path: "/api/tags"
+  compute:
+    memory_pages: 64
+    fuel: 100000
+    host_calls: 10
+"#;
+        let http_wat = r#"(module (memory (export "memory") 1) (func (export "handle") (result i32) i32.const 0))"#;
+        assert!(
+            select(http_yaml, http_wat)
+                .unwrap_err()
+                .to_string()
+                .contains("http gateway is not yet supported on Hermit")
+        );
+        let clock_yaml = r#"
+application: clockapp
+capabilities:
+  clock:
+    resolution_ms: 1000
+  compute:
+    memory_pages: 64
+    fuel: 100000
+    host_calls: 10
+"#;
+        let pure_v1 = r#"(module (func (export "query") (param i32) (result i64) i64.const 0))"#;
+        assert!(
+            select(clock_yaml, pure_v1)
+                .unwrap_err()
+                .to_string()
+                .contains("identity and clock primitives are not yet supported on Hermit")
+        );
+        let pw_yaml = r#"
+application: authapp
+capabilities:
+  secrets:
+    password_auth: true
+    isolation: tenant
+  compute:
+    memory_pages: 64
+    fuel: 100000
+    host_calls: 10
+"#;
+        assert!(
+            select(pw_yaml, pure_v1)
+                .unwrap_err()
+                .to_string()
+                .contains("password auth and token issuers are not yet supported on Hermit")
+        );
+        let data_yaml = r#"
+application: dataapp
+capabilities:
+  data:
+    isolation: tenant
+    collections:
+      - name: users
+        operations: [get]
+  compute:
+    memory_pages: 64
+    fuel: 100000
+    host_calls: 10
+"#;
+        assert!(
+            select(data_yaml, pure_v1)
+                .unwrap_err()
+                .to_string()
+                .contains("declarative data primitive is not yet supported on Hermit")
+        );
+        let declassify_yaml = r#"
+application: declassifyapp
+capabilities:
+  data:
+    isolation: tenant
+    collections:
+      - name: drafts
+        operations: [get, insert]
+      - name: published
+        operations: [get]
+        readable_fields: [id, title]
+    declassifications:
+      - name: publish_post
+        from_collection: drafts
+        to_collection: published
+        allowed_fields: [id, title]
+        required_roles: [admin]
+  compute:
+    memory_pages: 64
+    fuel: 100000
+    host_calls: 10
+"#;
+        assert!(
+            select(declassify_yaml, pure_v1)
+                .unwrap_err()
+                .to_string()
+                .contains("declarative data primitive is not yet supported on Hermit")
+        );
+        let large_storage_yaml = r#"
+application: mediaapp
+capabilities:
+  storage:
+    operations: [read, write, delete]
+    isolation: tenant
+    max_bytes: 65536
+    max_object_bytes: 16384
+  compute:
+    memory_pages: 64
+    fuel: 100000
+    host_calls: 10
+"#;
+        assert!(
+            select(large_storage_yaml, pure_v1)
+                .unwrap_err()
+                .to_string()
+                .contains("large storage objects (>4096 bytes)")
+        );
+        let storage_roles_yaml = r#"
+application: mediaroles
+capabilities:
+  storage:
+    operations: [read, write]
+    isolation: tenant
+    max_bytes: 4096
+    write_roles: [admin]
+  compute:
+    memory_pages: 64
+    fuel: 100000
+    host_calls: 10
+"#;
+        assert!(
+            select(storage_roles_yaml, pure_v1)
+                .unwrap_err()
+                .to_string()
+                .contains("storage write_roles")
+        );
+        let data_tx_yaml = r#"
+application: erptx
+capabilities:
+  data:
+    isolation: tenant
+    transactions: true
+    max_tx_ops: 8
+    collections:
+      - name: stock
+        operations: [get, insert, update]
+  compute:
+    memory_pages: 64
+    fuel: 100000
+    host_calls: 10
+"#;
+        assert!(
+            select(data_tx_yaml, pure_v1)
+                .unwrap_err()
+                .to_string()
+                .contains("declarative data primitive is not yet supported on Hermit")
         );
     }
 

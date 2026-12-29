@@ -1,0 +1,720 @@
+namespace erp_core
+
+fn build_so_doc(
+    mut dst: [u8],
+    id: [u8],
+    ilen: u64,
+    customer: [u8],
+    clen: u64,
+    stock_item: [u8],
+    silen: u64,
+    qty: i64,
+    status: i64,
+    created_by: [u8],
+    cblen: u64,
+    approved_by: [u8],
+    ablen: u64,
+) -> u64 {
+    let pos: u64 = append_lit(mut dst, 0, b"{\"id\":\"")
+    pos = append_json_escaped(mut dst, pos, id, ilen)
+    pos = append_lit(mut dst, pos, b"\",\"customer\":\"")
+    pos = append_json_escaped(mut dst, pos, customer, clen)
+    pos = append_lit(mut dst, pos, b"\",\"stock_item\":\"")
+    pos = append_json_escaped(mut dst, pos, stock_item, silen)
+    pos = append_lit(mut dst, pos, b"\",\"quantity\":")
+    pos = append_i64_dec(mut dst, pos, qty)
+    pos = append_lit(mut dst, pos, b",\"status\":")
+    pos = append_i64_dec(mut dst, pos, status)
+    pos = append_lit(mut dst, pos, b",\"created_by\":\"")
+    pos = append_json_escaped(mut dst, pos, created_by, cblen)
+    pos = append_lit(mut dst, pos, b"\",\"approved_by\":\"")
+    pos = append_json_escaped(mut dst, pos, approved_by, ablen)
+    append_lit(mut dst, pos, b"\"}")
+}
+
+fn build_po_doc(
+    mut dst: [u8],
+    id: [u8],
+    ilen: u64,
+    supplier: [u8],
+    slen: u64,
+    stock_item: [u8],
+    silen: u64,
+    qty: i64,
+    status: i64,
+    created_by: [u8],
+    cblen: u64,
+    approved_by: [u8],
+    ablen: u64,
+) -> u64 {
+    let pos: u64 = append_lit(mut dst, 0, b"{\"id\":\"")
+    pos = append_json_escaped(mut dst, pos, id, ilen)
+    pos = append_lit(mut dst, pos, b"\",\"supplier\":\"")
+    pos = append_json_escaped(mut dst, pos, supplier, slen)
+    pos = append_lit(mut dst, pos, b"\",\"stock_item\":\"")
+    pos = append_json_escaped(mut dst, pos, stock_item, silen)
+    pos = append_lit(mut dst, pos, b"\",\"quantity\":")
+    pos = append_i64_dec(mut dst, pos, qty)
+    pos = append_lit(mut dst, pos, b",\"status\":")
+    pos = append_i64_dec(mut dst, pos, status)
+    pos = append_lit(mut dst, pos, b",\"created_by\":\"")
+    pos = append_json_escaped(mut dst, pos, created_by, cblen)
+    pos = append_lit(mut dst, pos, b"\",\"approved_by\":\"")
+    pos = append_json_escaped(mut dst, pos, approved_by, ablen)
+    append_lit(mut dst, pos, b"\"}")
+}
+
+fn build_approval_doc(
+    mut dst: [u8],
+    aid: [u8],
+    ailen: u64,
+    order_type: [u8],
+    order_id: [u8],
+    oilen: u64,
+    approved_by: [u8],
+    ablen: u64,
+    ts: [u8],
+    ts_len: u64,
+) -> u64 {
+    let pos: u64 = append_lit(mut dst, 0, b"{\"id\":\"")
+    pos = append_json_escaped(mut dst, pos, aid, ailen)
+    pos = append_lit(mut dst, pos, b"\",\"order_type\":\"")
+    pos = append_lit(mut dst, pos, order_type)
+    pos = append_lit(mut dst, pos, b"\",\"order_id\":\"")
+    pos = append_json_escaped(mut dst, pos, order_id, oilen)
+    pos = append_lit(mut dst, pos, b"\",\"approved_by\":\"")
+    pos = append_json_escaped(mut dst, pos, approved_by, ablen)
+    pos = append_lit(mut dst, pos, b"\",\"approved_at\":\"")
+    pos = append_bytes(mut dst, pos, ts, ts_len)
+    append_lit(mut dst, pos, b"\"}")
+}
+
+pub fn handle_create_so(body: [u8], blen: u64) -> i32 needs { Http, Data, Identity, Clock } {
+    let customer: [u8; 128] = [0; 128]
+    let clen = json_get_field(body, blen, b"customer", mut customer)
+    let stock_item: [u8; 120] = [0; 120]
+    let silen = json_get_field(body, blen, b"stock_item", mut stock_item)
+    let qarr: [i64; 1] = [0; 1]
+    let has_q = json_get_i64(body, blen, b"quantity", mut qarr)
+    if clen <= 0 || silen <= 0 || has_q == 0 || qarr[0] <= 0 {
+        let _ = Http.respond(422, b"{\"errors\":{\"order\":[\"customer, stock_item, and positive quantity required\"]}}")
+        return 0
+    }
+
+    let silen_u: u64 = silen.to_u64()
+    let stk_check: [u8; 2048] = [0; 2048]
+    if Data.get(b"stock_items", stock_item[0..silen_u], mut stk_check) < 0 {
+        let _ = Http.respond(404, b"{\"errors\":{\"stock_item\":[\"not found\"]}}")
+        return 0
+    }
+
+    let sub: [u8; 128] = [0; 128]
+    let sub_len_i = Identity.subject(mut sub)
+    let sub_len: u64 = if sub_len_i > 0 { sub_len_i.to_u64() } else { 0 }
+
+    let now_ms: i64 = Clock.now_ms()
+    let id_buf: [u8; 96] = [0; 96]
+    let doc: [u8; 1024] = [0; 1024]
+    let attempt: u64 = 1
+    while attempt <= 64 {
+        let ilen = append_lit(mut id_buf, 0, b"so_")
+        ilen = append_u64_dec(mut id_buf, ilen, now_ms.to_u64())
+        ilen = append_lit(mut id_buf, ilen, b"_")
+        ilen = append_u64_dec(mut id_buf, ilen, attempt)
+
+        let dlen = build_so_doc(
+            mut doc,
+            id_buf,
+            ilen,
+            customer,
+            clen.to_u64(),
+            stock_item,
+            silen_u,
+            qarr[0],
+            10,
+            sub,
+            sub_len,
+            b"",
+            0,
+        )
+        let ins = Data.insert(b"sales_orders", id_buf[0..ilen], doc[0..dlen])
+        if ins > 0 {
+            let _ = Http.respond(201, doc[0..dlen])
+            return 0
+        }
+        if ins != -2 {
+            return 1
+        }
+        attempt = attempt + 1
+    }
+    1
+}
+
+pub fn handle_approve_so(id: [u8], ilen: u64) -> i32 needs { Http, Data, Identity, Clock } {
+    let existing: [u8; 2048] = [0; 2048]
+    let elen = Data.get(b"sales_orders", id[0..ilen], mut existing)
+    if elen < 0 {
+        let _ = Http.respond(404, b"{\"errors\":{\"order\":[\"not found\"]}}")
+        return 0
+    }
+    let elen_u: u64 = elen.to_u64()
+    let customer: [u8; 128] = [0; 128]
+    let clen = json_get_field(existing, elen_u, b"customer", mut customer)
+    let stock_item: [u8; 120] = [0; 120]
+    let silen = json_get_field(existing, elen_u, b"stock_item", mut stock_item)
+    let created_by: [u8; 128] = [0; 128]
+    let cblen_i = json_get_field(existing, elen_u, b"created_by", mut created_by)
+    let cblen: u64 = if cblen_i > 0 { cblen_i.to_u64() } else { 0 }
+    let qarr: [i64; 1] = [0; 1]
+    let starr: [i64; 1] = [0; 1]
+    if clen <= 0
+        || silen <= 0
+        || json_get_i64(existing, elen_u, b"quantity", mut qarr) == 0
+        || json_get_i64(existing, elen_u, b"status", mut starr) == 0
+    {
+        return 1
+    }
+    if starr[0] != 10 {
+        let _ = Http.respond(409, b"{\"errors\":{\"order\":[\"sales order is not pending\"]}}")
+        return 0
+    }
+
+    let approver: [u8; 128] = [0; 128]
+    let ablen_i = Identity.subject(mut approver)
+    let ablen: u64 = if ablen_i > 0 { ablen_i.to_u64() } else { 0 }
+    let now_ms: i64 = Clock.now_ms()
+    let ts: [u8; 32] = [0; 32]
+    let ts_len = format_iso8601_ms(now_ms, mut ts)
+
+    let new_doc: [u8; 1024] = [0; 1024]
+    let ndlen = build_so_doc(
+        mut new_doc,
+        id,
+        ilen,
+        customer,
+        clen.to_u64(),
+        stock_item,
+        silen.to_u64(),
+        qarr[0],
+        15,
+        created_by,
+        cblen,
+        approver,
+        ablen,
+    )
+
+    let aid: [u8; 120] = [0; 120]
+    let ailen = append_lit(mut aid, 0, b"apr_so_")
+    ailen = append_bytes(mut aid, ailen, id, ilen)
+    let apr_doc: [u8; 1024] = [0; 1024]
+    let adlen = build_approval_doc(
+        mut apr_doc,
+        aid,
+        ailen,
+        b"so",
+        id,
+        ilen,
+        approver,
+        ablen,
+        ts,
+        ts_len,
+    )
+
+    let tx_buf: [u8; 4096] = [0; 4096]
+    let tp: u64 = append_lit(mut tx_buf, 0, b"[{\"op\":\"update\",\"collection\":\"sales_orders\",\"id\":\"")
+    tp = append_json_escaped(mut tx_buf, tp, id, ilen)
+    tp = append_lit(mut tx_buf, tp, b"\",\"if_match\":{\"status\":10},\"doc\":")
+    tp = append_bytes(mut tx_buf, tp, new_doc, ndlen)
+    tp = append_lit(mut tx_buf, tp, b"},{\"op\":\"insert\",\"collection\":\"order_approvals\",\"id\":\"")
+    tp = append_json_escaped(mut tx_buf, tp, aid, ailen)
+    tp = append_lit(mut tx_buf, tp, b"\",\"doc\":")
+    tp = append_bytes(mut tx_buf, tp, apr_doc, adlen)
+    tp = append_lit(mut tx_buf, tp, b"}]")
+
+    let rc = Data.tx(tx_buf[0..tp])
+    if rc == 2 {
+        let _ = Http.respond(200, new_doc[0..ndlen])
+        return 0
+    }
+    if rc == -4 || rc == -2 {
+        let _ = Http.respond(409, b"{\"errors\":{\"order\":[\"sales order approval conflict\"]}}")
+        return 0
+    }
+    1
+}
+
+pub fn handle_ship_so(id: [u8], ilen: u64) -> i32 needs { Http, Data, Clock } {
+    let existing: [u8; 2048] = [0; 2048]
+    let elen = Data.get(b"sales_orders", id[0..ilen], mut existing)
+    if elen < 0 {
+        let _ = Http.respond(404, b"{\"errors\":{\"order\":[\"not found\"]}}")
+        return 0
+    }
+    let elen_u: u64 = elen.to_u64()
+    let customer: [u8; 128] = [0; 128]
+    let clen = json_get_field(existing, elen_u, b"customer", mut customer)
+    let stock_item: [u8; 120] = [0; 120]
+    let silen = json_get_field(existing, elen_u, b"stock_item", mut stock_item)
+    let created_by: [u8; 128] = [0; 128]
+    let cblen_i = json_get_field(existing, elen_u, b"created_by", mut created_by)
+    let cblen: u64 = if cblen_i > 0 { cblen_i.to_u64() } else { 0 }
+    let approved_by: [u8; 128] = [0; 128]
+    let ablen_i = json_get_field(existing, elen_u, b"approved_by", mut approved_by)
+    let ablen: u64 = if ablen_i > 0 { ablen_i.to_u64() } else { 0 }
+    let qarr: [i64; 1] = [0; 1]
+    let starr: [i64; 1] = [0; 1]
+    if clen <= 0
+        || silen <= 0
+        || json_get_i64(existing, elen_u, b"quantity", mut qarr) == 0
+        || json_get_i64(existing, elen_u, b"status", mut starr) == 0
+    {
+        return 1
+    }
+    if starr[0] != 15 {
+        let _ = Http.respond(409, b"{\"errors\":{\"order\":[\"sales order must be approved before shipping\"]}}")
+        return 0
+    }
+
+    let silen_u: u64 = silen.to_u64()
+    let stk_buf: [u8; 2048] = [0; 2048]
+    let stk_len = Data.get(b"stock_items", stock_item[0..silen_u], mut stk_buf)
+    if stk_len < 0 {
+        let _ = Http.respond(404, b"{\"errors\":{\"stock_item\":[\"not found\"]}}")
+        return 0
+    }
+    let stk_len_u: u64 = stk_len.to_u64()
+    let part: [u8; 96] = [0; 96]
+    let plen = json_get_field(stk_buf, stk_len_u, b"part", mut part)
+    let loc: [u8; 96] = [0; 96]
+    let llen = json_get_field(stk_buf, stk_len_u, b"location", mut loc)
+    let cur_arr: [i64; 1] = [0; 1]
+    let stk_st: [i64; 1] = [10; 1]
+    if plen <= 0 || llen <= 0 || json_get_i64(stk_buf, stk_len_u, b"quantity", mut cur_arr) == 0 {
+        return 1
+    }
+    let _ = json_get_i64(stk_buf, stk_len_u, b"status", mut stk_st)
+
+    let cur_qty: i64 = cur_arr[0]
+    let ship_qty: i64 = qarr[0]
+    if ship_qty > cur_qty {
+        let _ = Http.respond(409, b"{\"errors\":{\"stock\":[\"insufficient quantity\"]}}")
+        return 0
+    }
+    let new_qty: i64 = cur_qty - ship_qty
+
+    let now_ms: i64 = Clock.now_ms()
+    let ts: [u8; 32] = [0; 32]
+    let ts_len = format_iso8601_ms(now_ms, mut ts)
+
+    let new_so: [u8; 1024] = [0; 1024]
+    let nslen = build_so_doc(
+        mut new_so,
+        id,
+        ilen,
+        customer,
+        clen.to_u64(),
+        stock_item,
+        silen_u,
+        ship_qty,
+        20,
+        created_by,
+        cblen,
+        approved_by,
+        ablen,
+    )
+    let new_stk: [u8; 1024] = [0; 1024]
+    let nstklen = build_stock_doc(
+        mut new_stk,
+        stock_item,
+        silen_u,
+        part,
+        plen.to_u64(),
+        loc,
+        llen.to_u64(),
+        new_qty,
+        stk_st[0],
+    )
+
+    let notes: [u8; 160] = [0; 160]
+    let nlen = append_lit(mut notes, 0, b"Shipped SO ")
+    nlen = append_bytes(mut notes, nlen, id, ilen)
+
+    let led_id: [u8; 96] = [0; 96]
+    let led_doc: [u8; 1024] = [0; 1024]
+    let tx_buf: [u8; 6144] = [0; 6144]
+    let attempt: u64 = 1
+    while attempt <= 64 {
+        let lilen = append_lit(mut led_id, 0, b"led_41_")
+        lilen = append_u64_dec(mut led_id, lilen, now_ms.to_u64())
+        lilen = append_lit(mut led_id, lilen, b"_")
+        lilen = append_u64_dec(mut led_id, lilen, attempt)
+
+        let ldlen = build_ledger_doc(
+            mut led_doc,
+            led_id,
+            lilen,
+            41,
+            stock_item,
+            silen_u,
+            ship_qty,
+            notes,
+            nlen,
+            ts,
+            ts_len,
+        )
+
+        let tp: u64 = append_lit(mut tx_buf, 0, b"[{\"op\":\"update\",\"collection\":\"sales_orders\",\"id\":\"")
+        tp = append_json_escaped(mut tx_buf, tp, id, ilen)
+        tp = append_lit(mut tx_buf, tp, b"\",\"if_match\":{\"status\":15},\"doc\":")
+        tp = append_bytes(mut tx_buf, tp, new_so, nslen)
+        tp = append_lit(mut tx_buf, tp, b"},{\"op\":\"update\",\"collection\":\"stock_items\",\"id\":\"")
+        tp = append_json_escaped(mut tx_buf, tp, stock_item, silen_u)
+        tp = append_lit(mut tx_buf, tp, b"\",\"if_match\":{\"quantity\":")
+        tp = append_i64_dec(mut tx_buf, tp, cur_qty)
+        tp = append_lit(mut tx_buf, tp, b"},\"doc\":")
+        tp = append_bytes(mut tx_buf, tp, new_stk, nstklen)
+        tp = append_lit(mut tx_buf, tp, b"},{\"op\":\"insert\",\"collection\":\"stock_ledger\",\"id\":\"")
+        tp = append_json_escaped(mut tx_buf, tp, led_id, lilen)
+        tp = append_lit(mut tx_buf, tp, b"\",\"doc\":")
+        tp = append_bytes(mut tx_buf, tp, led_doc, ldlen)
+        tp = append_lit(mut tx_buf, tp, b"}]")
+
+        let rc = Data.tx(tx_buf[0..tp])
+        if rc == 3 {
+            let _ = Http.respond(200, new_so[0..nslen])
+            return 0
+        }
+        if rc == -4 {
+            let _ = Http.respond(409, b"{\"errors\":{\"order\":[\"concurrent shipment or stock conflict\"]}}")
+            return 0
+        }
+        if rc != -2 {
+            return 1
+        }
+        attempt = attempt + 1
+    }
+    1
+}
+
+pub fn handle_create_po(body: [u8], blen: u64) -> i32 needs { Http, Data, Identity, Clock } {
+    let supplier: [u8; 128] = [0; 128]
+    let slen = json_get_field(body, blen, b"supplier", mut supplier)
+    let stock_item: [u8; 120] = [0; 120]
+    let silen = json_get_field(body, blen, b"stock_item", mut stock_item)
+    let qarr: [i64; 1] = [0; 1]
+    let has_q = json_get_i64(body, blen, b"quantity", mut qarr)
+    if slen <= 0 || silen <= 0 || has_q == 0 || qarr[0] <= 0 {
+        let _ = Http.respond(422, b"{\"errors\":{\"order\":[\"supplier, stock_item, and positive quantity required\"]}}")
+        return 0
+    }
+
+    let silen_u: u64 = silen.to_u64()
+    let stk_check: [u8; 2048] = [0; 2048]
+    if Data.get(b"stock_items", stock_item[0..silen_u], mut stk_check) < 0 {
+        let _ = Http.respond(404, b"{\"errors\":{\"stock_item\":[\"not found\"]}}")
+        return 0
+    }
+
+    let sub: [u8; 128] = [0; 128]
+    let sub_len_i = Identity.subject(mut sub)
+    let sub_len: u64 = if sub_len_i > 0 { sub_len_i.to_u64() } else { 0 }
+
+    let now_ms: i64 = Clock.now_ms()
+    let id_buf: [u8; 96] = [0; 96]
+    let doc: [u8; 1024] = [0; 1024]
+    let attempt: u64 = 1
+    while attempt <= 64 {
+        let ilen = append_lit(mut id_buf, 0, b"po_")
+        ilen = append_u64_dec(mut id_buf, ilen, now_ms.to_u64())
+        ilen = append_lit(mut id_buf, ilen, b"_")
+        ilen = append_u64_dec(mut id_buf, ilen, attempt)
+
+        let dlen = build_po_doc(
+            mut doc,
+            id_buf,
+            ilen,
+            supplier,
+            slen.to_u64(),
+            stock_item,
+            silen_u,
+            qarr[0],
+            10,
+            sub,
+            sub_len,
+            b"",
+            0,
+        )
+        let ins = Data.insert(b"purchase_orders", id_buf[0..ilen], doc[0..dlen])
+        if ins > 0 {
+            let _ = Http.respond(201, doc[0..dlen])
+            return 0
+        }
+        if ins != -2 {
+            return 1
+        }
+        attempt = attempt + 1
+    }
+    1
+}
+
+pub fn handle_issue_po(id: [u8], ilen: u64) -> i32 needs { Http, Data, Identity, Clock } {
+    let existing: [u8; 2048] = [0; 2048]
+    let elen = Data.get(b"purchase_orders", id[0..ilen], mut existing)
+    if elen < 0 {
+        let _ = Http.respond(404, b"{\"errors\":{\"order\":[\"not found\"]}}")
+        return 0
+    }
+    let elen_u: u64 = elen.to_u64()
+    let supplier: [u8; 128] = [0; 128]
+    let slen = json_get_field(existing, elen_u, b"supplier", mut supplier)
+    let stock_item: [u8; 120] = [0; 120]
+    let silen = json_get_field(existing, elen_u, b"stock_item", mut stock_item)
+    let created_by: [u8; 128] = [0; 128]
+    let cblen_i = json_get_field(existing, elen_u, b"created_by", mut created_by)
+    let cblen: u64 = if cblen_i > 0 { cblen_i.to_u64() } else { 0 }
+    let qarr: [i64; 1] = [0; 1]
+    let starr: [i64; 1] = [0; 1]
+    if slen <= 0
+        || silen <= 0
+        || json_get_i64(existing, elen_u, b"quantity", mut qarr) == 0
+        || json_get_i64(existing, elen_u, b"status", mut starr) == 0
+    {
+        return 1
+    }
+    if starr[0] != 10 {
+        let _ = Http.respond(409, b"{\"errors\":{\"order\":[\"purchase order is not pending\"]}}")
+        return 0
+    }
+
+    let approver: [u8; 128] = [0; 128]
+    let ablen_i = Identity.subject(mut approver)
+    let ablen: u64 = if ablen_i > 0 { ablen_i.to_u64() } else { 0 }
+    let now_ms: i64 = Clock.now_ms()
+    let ts: [u8; 32] = [0; 32]
+    let ts_len = format_iso8601_ms(now_ms, mut ts)
+
+    let new_doc: [u8; 1024] = [0; 1024]
+    let ndlen = build_po_doc(
+        mut new_doc,
+        id,
+        ilen,
+        supplier,
+        slen.to_u64(),
+        stock_item,
+        silen.to_u64(),
+        qarr[0],
+        20,
+        created_by,
+        cblen,
+        approver,
+        ablen,
+    )
+
+    let aid: [u8; 120] = [0; 120]
+    let ailen = append_lit(mut aid, 0, b"apr_po_")
+    ailen = append_bytes(mut aid, ailen, id, ilen)
+    let apr_doc: [u8; 1024] = [0; 1024]
+    let adlen = build_approval_doc(
+        mut apr_doc,
+        aid,
+        ailen,
+        b"po",
+        id,
+        ilen,
+        approver,
+        ablen,
+        ts,
+        ts_len,
+    )
+
+    let tx_buf: [u8; 4096] = [0; 4096]
+    let tp: u64 = append_lit(mut tx_buf, 0, b"[{\"op\":\"update\",\"collection\":\"purchase_orders\",\"id\":\"")
+    tp = append_json_escaped(mut tx_buf, tp, id, ilen)
+    tp = append_lit(mut tx_buf, tp, b"\",\"if_match\":{\"status\":10},\"doc\":")
+    tp = append_bytes(mut tx_buf, tp, new_doc, ndlen)
+    tp = append_lit(mut tx_buf, tp, b"},{\"op\":\"insert\",\"collection\":\"order_approvals\",\"id\":\"")
+    tp = append_json_escaped(mut tx_buf, tp, aid, ailen)
+    tp = append_lit(mut tx_buf, tp, b"\",\"doc\":")
+    tp = append_bytes(mut tx_buf, tp, apr_doc, adlen)
+    tp = append_lit(mut tx_buf, tp, b"}]")
+
+    let rc = Data.tx(tx_buf[0..tp])
+    if rc == 2 {
+        let _ = Http.respond(200, new_doc[0..ndlen])
+        return 0
+    }
+    if rc == -4 || rc == -2 {
+        let _ = Http.respond(409, b"{\"errors\":{\"order\":[\"purchase order issue conflict\"]}}")
+        return 0
+    }
+    1
+}
+
+pub fn handle_receive_po(id: [u8], ilen: u64) -> i32 needs { Http, Data, Clock } {
+    let existing: [u8; 2048] = [0; 2048]
+    let elen = Data.get(b"purchase_orders", id[0..ilen], mut existing)
+    if elen < 0 {
+        let _ = Http.respond(404, b"{\"errors\":{\"order\":[\"not found\"]}}")
+        return 0
+    }
+    let elen_u: u64 = elen.to_u64()
+    let supplier: [u8; 128] = [0; 128]
+    let slen = json_get_field(existing, elen_u, b"supplier", mut supplier)
+    let stock_item: [u8; 120] = [0; 120]
+    let silen = json_get_field(existing, elen_u, b"stock_item", mut stock_item)
+    let created_by: [u8; 128] = [0; 128]
+    let cblen_i = json_get_field(existing, elen_u, b"created_by", mut created_by)
+    let cblen: u64 = if cblen_i > 0 { cblen_i.to_u64() } else { 0 }
+    let approved_by: [u8; 128] = [0; 128]
+    let ablen_i = json_get_field(existing, elen_u, b"approved_by", mut approved_by)
+    let ablen: u64 = if ablen_i > 0 { ablen_i.to_u64() } else { 0 }
+    let qarr: [i64; 1] = [0; 1]
+    let starr: [i64; 1] = [0; 1]
+    if slen <= 0
+        || silen <= 0
+        || json_get_i64(existing, elen_u, b"quantity", mut qarr) == 0
+        || json_get_i64(existing, elen_u, b"status", mut starr) == 0
+    {
+        return 1
+    }
+    if starr[0] != 20 {
+        let _ = Http.respond(409, b"{\"errors\":{\"order\":[\"purchase order must be issued before receiving\"]}}")
+        return 0
+    }
+
+    let silen_u: u64 = silen.to_u64()
+    let stk_buf: [u8; 2048] = [0; 2048]
+    let stk_len = Data.get(b"stock_items", stock_item[0..silen_u], mut stk_buf)
+    if stk_len < 0 {
+        let _ = Http.respond(404, b"{\"errors\":{\"stock_item\":[\"not found\"]}}")
+        return 0
+    }
+    let stk_len_u: u64 = stk_len.to_u64()
+    let part: [u8; 96] = [0; 96]
+    let plen = json_get_field(stk_buf, stk_len_u, b"part", mut part)
+    let loc: [u8; 96] = [0; 96]
+    let llen = json_get_field(stk_buf, stk_len_u, b"location", mut loc)
+    let cur_arr: [i64; 1] = [0; 1]
+    let stk_st: [i64; 1] = [10; 1]
+    if plen <= 0 || llen <= 0 || json_get_i64(stk_buf, stk_len_u, b"quantity", mut cur_arr) == 0 {
+        return 1
+    }
+    let _ = json_get_i64(stk_buf, stk_len_u, b"status", mut stk_st)
+
+    let cur_qty: i64 = cur_arr[0]
+    let recv_qty: i64 = qarr[0]
+    let new_qty: i64 = cur_qty + recv_qty
+
+    let now_ms: i64 = Clock.now_ms()
+    let ts: [u8; 32] = [0; 32]
+    let ts_len = format_iso8601_ms(now_ms, mut ts)
+
+    let new_po: [u8; 1024] = [0; 1024]
+    let nplen = build_po_doc(
+        mut new_po,
+        id,
+        ilen,
+        supplier,
+        slen.to_u64(),
+        stock_item,
+        silen_u,
+        recv_qty,
+        30,
+        created_by,
+        cblen,
+        approved_by,
+        ablen,
+    )
+    let new_stk: [u8; 1024] = [0; 1024]
+    let nstklen = build_stock_doc(
+        mut new_stk,
+        stock_item,
+        silen_u,
+        part,
+        plen.to_u64(),
+        loc,
+        llen.to_u64(),
+        new_qty,
+        stk_st[0],
+    )
+
+    let notes: [u8; 160] = [0; 160]
+    let nlen = append_lit(mut notes, 0, b"Received PO ")
+    nlen = append_bytes(mut notes, nlen, id, ilen)
+
+    let led_id: [u8; 96] = [0; 96]
+    let led_doc: [u8; 1024] = [0; 1024]
+    let tx_buf: [u8; 6144] = [0; 6144]
+    let attempt: u64 = 1
+    while attempt <= 64 {
+        let lilen = append_lit(mut led_id, 0, b"led_40_")
+        lilen = append_u64_dec(mut led_id, lilen, now_ms.to_u64())
+        lilen = append_lit(mut led_id, lilen, b"_")
+        lilen = append_u64_dec(mut led_id, lilen, attempt)
+
+        let ldlen = build_ledger_doc(
+            mut led_doc,
+            led_id,
+            lilen,
+            40,
+            stock_item,
+            silen_u,
+            recv_qty,
+            notes,
+            nlen,
+            ts,
+            ts_len,
+        )
+
+        let tp: u64 = append_lit(mut tx_buf, 0, b"[{\"op\":\"update\",\"collection\":\"purchase_orders\",\"id\":\"")
+        tp = append_json_escaped(mut tx_buf, tp, id, ilen)
+        tp = append_lit(mut tx_buf, tp, b"\",\"if_match\":{\"status\":20},\"doc\":")
+        tp = append_bytes(mut tx_buf, tp, new_po, nplen)
+        tp = append_lit(mut tx_buf, tp, b"},{\"op\":\"update\",\"collection\":\"stock_items\",\"id\":\"")
+        tp = append_json_escaped(mut tx_buf, tp, stock_item, silen_u)
+        tp = append_lit(mut tx_buf, tp, b"\",\"if_match\":{\"quantity\":")
+        tp = append_i64_dec(mut tx_buf, tp, cur_qty)
+        tp = append_lit(mut tx_buf, tp, b"},\"doc\":")
+        tp = append_bytes(mut tx_buf, tp, new_stk, nstklen)
+        tp = append_lit(mut tx_buf, tp, b"},{\"op\":\"insert\",\"collection\":\"stock_ledger\",\"id\":\"")
+        tp = append_json_escaped(mut tx_buf, tp, led_id, lilen)
+        tp = append_lit(mut tx_buf, tp, b"\",\"doc\":")
+        tp = append_bytes(mut tx_buf, tp, led_doc, ldlen)
+        tp = append_lit(mut tx_buf, tp, b"}]")
+
+        let rc = Data.tx(tx_buf[0..tp])
+        if rc == 3 {
+            let _ = Http.respond(200, new_po[0..nplen])
+            return 0
+        }
+        if rc == -4 {
+            let _ = Http.respond(409, b"{\"errors\":{\"order\":[\"concurrent receipt or stock conflict\"]}}")
+            return 0
+        }
+        if rc != -2 {
+            return 1
+        }
+        attempt = attempt + 1
+    }
+    1
+}
+
+test "erp orders route param extraction and doc serialization" {
+    let id: [u8; 64] = [0; 64]
+    let n1 = extract_path_param(b"/api/order/so/so_100_1/approve", 30, b"/api/order/so/", b"/approve", mut id)
+    assert n1 == 8
+    assert eq_prefix(id, n1, b"so_100_1")
+
+    let n2 = extract_path_param(b"/api/order/po/po_200_1/receive", 30, b"/api/order/po/", b"/receive", mut id)
+    assert n2 == 8
+    assert eq_prefix(id, n2, b"po_200_1")
+
+    let doc: [u8; 512] = [0; 512]
+    let dlen = build_so_doc(mut doc, b"so_1", 4, b"Acme", 4, b"stk_1", 5, 10, 15, b"usr_clerk", 9, b"usr_apr", 7)
+    let st: [i64; 1] = [0; 1]
+    assert json_get_i64(doc, dlen, b"status", mut st) == 1
+    assert st[0] == 15
+    let ab: [u8; 32] = [0; 32]
+    assert json_get_field(doc, dlen, b"approved_by", mut ab) == 7
+    assert eq_prefix(ab, 7, b"usr_apr")
+}

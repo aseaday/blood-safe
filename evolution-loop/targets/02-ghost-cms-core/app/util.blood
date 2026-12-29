@@ -1,0 +1,617 @@
+namespace ghost_cms
+
+pub fn eq_prefix(buf: [u8], len: i32, expected: [u8]) -> bool {
+    if len < 0 || len != expected.len().to_i32() || expected.len() > buf.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < expected.len() {
+        if buf[i] != expected[i] {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+pub fn append_bytes(mut dst: [u8], pos: u64, src: [u8], src_len: u64) -> u64 {
+    let i: u64 = 0
+    let cur: u64 = pos
+    while i < src_len && i < src.len() && cur < dst.len() {
+        dst[cur] = src[i]
+        cur = cur + 1
+        i = i + 1
+    }
+    cur
+}
+
+pub fn append_lit(mut dst: [u8], pos: u64, lit: [u8]) -> u64 {
+    append_bytes(mut dst, pos, lit, lit.len())
+}
+
+pub fn append_json_escaped(mut dst: [u8], pos: u64, src: [u8], src_len: u64) -> u64 {
+    let i: u64 = 0
+    let cur: u64 = pos
+    while i < src_len && i < src.len() && cur + 2 <= dst.len() {
+        let ch: u8 = src[i]
+        if ch == 34 || ch == 92 {
+            dst[cur] = 92
+            dst[cur + 1] = ch
+            cur = cur + 2
+        } else if ch == 10 {
+            dst[cur] = 92
+            dst[cur + 1] = 110
+            cur = cur + 2
+        } else if ch == 13 {
+            dst[cur] = 92
+            dst[cur + 1] = 114
+            cur = cur + 2
+        } else if ch == 9 {
+            dst[cur] = 92
+            dst[cur + 1] = 116
+            cur = cur + 2
+        } else {
+            dst[cur] = ch
+            cur = cur + 1
+        }
+        i = i + 1
+    }
+    cur
+}
+
+pub fn append_u64_dec(mut dst: [u8], pos: u64, value: u64) -> u64 {
+    let tmp: [u8; 24] = [0; 24]
+    let n: u64 = 0
+    let v: u64 = value
+    if v == 0 {
+        if pos < dst.len() {
+            dst[pos] = 48
+            return pos + 1
+        }
+        return pos
+    }
+    while v > 0 && n < 24 {
+        let digit: u64 = v % 10
+        tmp[n] = (48 + digit).to_u8()
+        v = v / 10
+        n = n + 1
+    }
+    let cur: u64 = pos
+    let i: u64 = n
+    while i > 0 && cur < dst.len() {
+        i = i - 1
+        dst[cur] = tmp[i]
+        cur = cur + 1
+    }
+    cur
+}
+
+pub fn append_padded_u64(mut dst: [u8], pos: u64, value: u64, width: u64) -> u64 {
+    let tmp: [u8; 16] = [48; 16]
+    let v: u64 = value
+    let idx: u64 = width
+    while idx > 0 {
+        idx = idx - 1
+        tmp[idx] = (48 + (v % 10)).to_u8()
+        v = v / 10
+    }
+    append_bytes(mut dst, pos, tmp, width)
+}
+
+pub fn format_iso8601_ms(epoch_ms: i64, mut out: [u8]) -> u64 {
+    let ms_clamped: i64 = if epoch_ms < 0 { 0 } else { epoch_ms }
+    let total_secs: i64 = ms_clamped / 1000
+    let millis: i64 = ms_clamped % 1000
+    let days: i64 = total_secs / 86400
+    let secs_of_day: i64 = total_secs % 86400
+    let hour: i64 = secs_of_day / 3600
+    let minute: i64 = (secs_of_day % 3600) / 60
+    let second: i64 = secs_of_day % 60
+
+    let z: i64 = days + 719468
+    let era: i64 = if z >= 0 { z } else { z - 146096 } / 146097
+    let doe: i64 = z - era * 146097
+    let yoe: i64 = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y: i64 = yoe + era * 400
+    let doy: i64 = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp: i64 = (5 * doy + 2) / 153
+    let day: i64 = doy - (153 * mp + 2) / 5 + 1
+    let month: i64 = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year: i64 = if month <= 2 { y + 1 } else { y }
+
+    let pos: u64 = 0
+    pos = append_padded_u64(mut out, pos, year.to_u64(), 4)
+    pos = append_lit(mut out, pos, b"-")
+    pos = append_padded_u64(mut out, pos, month.to_u64(), 2)
+    pos = append_lit(mut out, pos, b"-")
+    pos = append_padded_u64(mut out, pos, day.to_u64(), 2)
+    pos = append_lit(mut out, pos, b"T")
+    pos = append_padded_u64(mut out, pos, hour.to_u64(), 2)
+    pos = append_lit(mut out, pos, b":")
+    pos = append_padded_u64(mut out, pos, minute.to_u64(), 2)
+    pos = append_lit(mut out, pos, b":")
+    pos = append_padded_u64(mut out, pos, second.to_u64(), 2)
+    pos = append_lit(mut out, pos, b".")
+    pos = append_padded_u64(mut out, pos, millis.to_u64(), 3)
+    append_lit(mut out, pos, b"Z")
+}
+
+pub fn is_ws(ch: u8) -> bool {
+    ch == 32 || ch == 9 || ch == 10 || ch == 13
+}
+
+pub fn json_get_field(doc: [u8], doc_len: u64, key: [u8], mut out: [u8]) -> i32 {
+    let klen: u64 = key.len()
+    let i: u64 = 0
+    while i < doc_len && i < doc.len() {
+        if doc[i] == 34 {
+            let end_q: u64 = i + 1
+            let matched: bool = true
+            let k: u64 = 0
+            while end_q < doc_len && end_q < doc.len() {
+                let c: u8 = doc[end_q]
+                if c == 92 && end_q + 1 < doc_len {
+                    matched = false
+                    end_q = end_q + 2
+                    continue
+                }
+                if c == 34 {
+                    break
+                }
+                if k >= klen || c != key[k] {
+                    matched = false
+                }
+                k = k + 1
+                end_q = end_q + 1
+            }
+            if end_q >= doc_len || doc[end_q] != 34 {
+                return -2
+            }
+            let p: u64 = end_q + 1
+            while p < doc_len && is_ws(doc[p]) {
+                p = p + 1
+            }
+            if matched && k == klen && p < doc_len && doc[p] == 58 {
+                p = p + 1
+                while p < doc_len && is_ws(doc[p]) {
+                    p = p + 1
+                }
+                if p < doc_len && doc[p] == 34 {
+                    p = p + 1
+                    let w: u64 = 0
+                    while p < doc_len && p < doc.len() {
+                        let vc: u8 = doc[p]
+                        if vc == 34 {
+                            return w.to_i32()
+                        }
+                        if vc == 92 && p + 1 < doc_len {
+                            let esc: u8 = doc[p + 1]
+                            let decoded: u8 = if esc == 110 {
+                                10
+                            } else if esc == 114 {
+                                13
+                            } else if esc == 116 {
+                                9
+                            } else {
+                                esc
+                            }
+                            if w < out.len() {
+                                out[w] = decoded
+                                w = w + 1
+                            }
+                            p = p + 2
+                            continue
+                        }
+                        if w < out.len() {
+                            out[w] = vc
+                            w = w + 1
+                        }
+                        p = p + 1
+                    }
+                    return -2
+                }
+                if p + 4 <= doc_len
+                    && doc[p] == 110
+                    && doc[p + 1] == 117
+                    && doc[p + 2] == 108
+                    && doc[p + 3] == 108
+                {
+                    return -1
+                }
+                return -2
+            }
+            i = end_q + 1
+            continue
+        }
+        i = i + 1
+    }
+    -2
+}
+
+pub fn json_get_str_array(doc: [u8], doc_len: u64, key: [u8], mut out: [u8]) -> i32 {
+    let klen: u64 = key.len()
+    let i: u64 = 0
+    while i < doc_len && i < doc.len() {
+        if doc[i] == 34 {
+            let end_q: u64 = i + 1
+            let matched: bool = true
+            let k: u64 = 0
+            while end_q < doc_len && end_q < doc.len() {
+                let c: u8 = doc[end_q]
+                if c == 92 && end_q + 1 < doc_len {
+                    matched = false
+                    end_q = end_q + 2
+                    continue
+                }
+                if c == 34 {
+                    break
+                }
+                if k >= klen || c != key[k] {
+                    matched = false
+                }
+                k = k + 1
+                end_q = end_q + 1
+            }
+            if end_q >= doc_len || doc[end_q] != 34 {
+                return -2
+            }
+            let p: u64 = end_q + 1
+            while p < doc_len && is_ws(doc[p]) {
+                p = p + 1
+            }
+            if matched && k == klen && p < doc_len && doc[p] == 58 {
+                p = p + 1
+                while p < doc_len && is_ws(doc[p]) {
+                    p = p + 1
+                }
+                if p >= doc_len || doc[p] != 91 {
+                    return -3
+                }
+                p = p + 1
+                let w: u64 = append_lit(mut out, 0, b"[")
+                let count: u64 = 0
+                while p < doc_len {
+                    while p < doc_len && is_ws(doc[p]) {
+                        p = p + 1
+                    }
+                    if p >= doc_len {
+                        return -3
+                    }
+                    if doc[p] == 93 {
+                        w = append_lit(mut out, w, b"]")
+                        return w.to_i32()
+                    }
+                    if count > 0 {
+                        if doc[p] != 44 {
+                            return -3
+                        }
+                        p = p + 1
+                        while p < doc_len && is_ws(doc[p]) {
+                            p = p + 1
+                        }
+                        w = append_lit(mut out, w, b",")
+                    }
+                    if p >= doc_len || doc[p] != 34 {
+                        return -3
+                    }
+                    w = append_lit(mut out, w, b"\"")
+                    p = p + 1
+                    while p < doc_len {
+                        let vc: u8 = doc[p]
+                        if vc == 34 {
+                            w = append_lit(mut out, w, b"\"")
+                            p = p + 1
+                            break
+                        }
+                        if vc == 92 && p + 1 < doc_len {
+                            if w + 2 > out.len() {
+                                return -3
+                            }
+                            out[w] = vc
+                            out[w + 1] = doc[p + 1]
+                            w = w + 2
+                            p = p + 2
+                            continue
+                        }
+                        if w >= out.len() {
+                            return -3
+                        }
+                        out[w] = vc
+                        w = w + 1
+                        p = p + 1
+                    }
+                    count = count + 1
+                }
+                return -3
+            }
+            i = end_q + 1
+            continue
+        }
+        i = i + 1
+    }
+    -2
+}
+
+pub fn extract_path_param(
+    path: [u8],
+    plen: i32,
+    prefix: [u8],
+    suffix: [u8],
+    mut out: [u8],
+) -> i32 {
+    if plen <= 0 {
+        return -1
+    }
+    let plen_u: u64 = plen.to_u64()
+    let pre_len: u64 = prefix.len()
+    let suf_len: u64 = suffix.len()
+    if plen_u <= pre_len + suf_len || plen_u > path.len() {
+        return -1
+    }
+    let i: u64 = 0
+    while i < pre_len {
+        if path[i] != prefix[i] {
+            return -1
+        }
+        i = i + 1
+    }
+    let suf_start: u64 = plen_u - suf_len
+    let j: u64 = 0
+    while j < suf_len {
+        if path[suf_start + j] != suffix[j] {
+            return -1
+        }
+        j = j + 1
+    }
+    let p: u64 = pre_len
+    let w: u64 = 0
+    while p < suf_start {
+        if path[p] == 47 || w >= out.len() {
+            return -1
+        }
+        out[w] = path[p]
+        w = w + 1
+        p = p + 1
+    }
+    w.to_i32()
+}
+
+pub fn slugify_title(title: [u8], tlen: u64, mut out: [u8]) -> u64 {
+    let i: u64 = 0
+    let w: u64 = 0
+    let prev_dash: bool = true
+    let limit: u64 = if out.len() < 80 { out.len() } else { 80 }
+    while i < tlen && i < title.len() && w < limit {
+        let ch: u8 = title[i]
+        if ch >= 65 && ch <= 90 {
+            out[w] = ch + 32
+            w = w + 1
+            prev_dash = false
+        } else if (ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57) {
+            out[w] = ch
+            w = w + 1
+            prev_dash = false
+        } else if !prev_dash {
+            out[w] = 45
+            w = w + 1
+            prev_dash = true
+        }
+        i = i + 1
+    }
+    while w > 0 && out[w - 1] == 45 {
+        w = w - 1
+    }
+    if w == 0 {
+        return append_lit(mut out, 0, b"post")
+    }
+    w
+}
+
+pub fn build_filter(field: [u8], val: [u8], val_len: u64, mut out: [u8]) -> u64 {
+    let pos: u64 = 0
+    pos = append_lit(mut out, pos, field)
+    pos = append_lit(mut out, pos, b"=")
+    append_bytes(mut out, pos, val, val_len)
+}
+
+fn tag_already_present(out: [u8], out_len: u64, tok: [u8], tok_len: u64) -> bool {
+    let i: u64 = 0
+    while i + tok_len + 2 <= out_len {
+        if (out[i] == 91 || out[i] == 44) && out[i + 1] == 34 {
+            let j: u64 = 0
+            let ok: bool = true
+            while j < tok_len {
+                if out[i + 2 + j] != tok[j] {
+                    ok = false
+                    break
+                }
+                j = j + 1
+            }
+            if ok && i + 2 + tok_len < out_len && out[i + 2 + tok_len] == 34 {
+                return true
+            }
+        }
+        i = i + 1
+    }
+    false
+}
+
+pub fn collect_unique_tags_from_posts(posts_json: [u8], plen: u64, mut out: [u8]) -> u64 {
+    let w: u64 = append_lit(mut out, 0, b"[")
+    let count: u64 = 0
+    let tok: [u8; 128] = [0; 128]
+    let i: u64 = 0
+    while i < plen && i < posts_json.len() {
+        if posts_json[i] == 34 {
+            let end_q: u64 = i + 1
+            let is_tags: bool = true
+            let k: u64 = 0
+            let key = b"tags"
+            while end_q < plen && end_q < posts_json.len() {
+                let c: u8 = posts_json[end_q]
+                if c == 92 && end_q + 1 < plen {
+                    is_tags = false
+                    end_q = end_q + 2
+                    continue
+                }
+                if c == 34 {
+                    break
+                }
+                if k >= 4 || c != key[k] {
+                    is_tags = false
+                }
+                k = k + 1
+                end_q = end_q + 1
+            }
+            if end_q >= plen || posts_json[end_q] != 34 {
+                break
+            }
+            let p: u64 = end_q + 1
+            while p < plen && is_ws(posts_json[p]) {
+                p = p + 1
+            }
+            if is_tags && k == 4 && p < plen && posts_json[p] == 58 {
+                p = p + 1
+                while p < plen && is_ws(posts_json[p]) {
+                    p = p + 1
+                }
+                if p < plen && posts_json[p] == 91 {
+                    p = p + 1
+                    while p < plen {
+                        while p < plen && (is_ws(posts_json[p]) || posts_json[p] == 44) {
+                            p = p + 1
+                        }
+                        if p >= plen || posts_json[p] == 93 {
+                            if p < plen {
+                                p = p + 1
+                            }
+                            break
+                        }
+                        if posts_json[p] != 34 {
+                            break
+                        }
+                        p = p + 1
+                        let tlen: u64 = 0
+                        while p < plen {
+                            let vc: u8 = posts_json[p]
+                            if vc == 34 {
+                                p = p + 1
+                                break
+                            }
+                            if vc == 92 && p + 1 < plen {
+                                if tlen + 2 <= tok.len() {
+                                    tok[tlen] = vc
+                                    tok[tlen + 1] = posts_json[p + 1]
+                                    tlen = tlen + 2
+                                }
+                                p = p + 2
+                                continue
+                            }
+                            if tlen < tok.len() {
+                                tok[tlen] = vc
+                                tlen = tlen + 1
+                            }
+                            p = p + 1
+                        }
+                        if tlen > 0 && !tag_already_present(out, w, tok, tlen) {
+                            if count > 0 {
+                                w = append_lit(mut out, w, b",")
+                            }
+                            w = append_lit(mut out, w, b"\"")
+                            w = append_bytes(mut out, w, tok, tlen)
+                            w = append_lit(mut out, w, b"\"")
+                            count = count + 1
+                        }
+                    }
+                    i = p
+                    continue
+                }
+            }
+            i = end_q + 1
+            continue
+        }
+        i = i + 1
+    }
+    append_lit(mut out, w, b"]")
+}
+
+pub fn json_get_bool(doc: [u8], doc_len: u64, key: [u8]) -> i32 {
+    let klen: u64 = key.len()
+    let i: u64 = 0
+    while i < doc_len && i < doc.len() {
+        if doc[i] == 34 {
+            let end_q: u64 = i + 1
+            let matched: bool = true
+            let k: u64 = 0
+            while end_q < doc_len && end_q < doc.len() {
+                let c: u8 = doc[end_q]
+                if c == 92 && end_q + 1 < doc_len {
+                    matched = false
+                    end_q = end_q + 2
+                    continue
+                }
+                if c == 34 {
+                    break
+                }
+                if k >= klen || c != key[k] {
+                    matched = false
+                }
+                k = k + 1
+                end_q = end_q + 1
+            }
+            if end_q >= doc_len || doc[end_q] != 34 {
+                return -1
+            }
+            let p: u64 = end_q + 1
+            while p < doc_len && is_ws(doc[p]) {
+                p = p + 1
+            }
+            if matched && k == klen && p < doc_len && doc[p] == 58 {
+                p = p + 1
+                while p < doc_len && is_ws(doc[p]) {
+                    p = p + 1
+                }
+                if p + 4 <= doc_len
+                    && doc[p] == 116
+                    && doc[p + 1] == 114
+                    && doc[p + 2] == 117
+                    && doc[p + 3] == 101
+                {
+                    return 1
+                }
+                if p + 5 <= doc_len
+                    && doc[p] == 102
+                    && doc[p + 1] == 97
+                    && doc[p + 2] == 108
+                    && doc[p + 3] == 115
+                    && doc[p + 4] == 101
+                {
+                    return 0
+                }
+                return -1
+            }
+            i = end_q + 1
+            continue
+        }
+        i = i + 1
+    }
+    -1
+}
+
+test "ghost util slugify and json parsing work cleanly" {
+    let sl: [u8; 64] = [0; 64]
+    let slen = slugify_title(b"Secret Roadmap 42", 17, mut sl)
+    assert eq_prefix(sl, slen.to_i32(), b"secret-roadmap-42")
+
+    let doc = b"{\"posts\":[{\"title\":\"Hi\",\"tags\":[\"a\",\"b\"],\"notify_webhook\":true}]}"
+    let out: [u8; 64] = [0; 64]
+    assert json_get_field(doc, doc.len(), b"title", mut out) == 2
+    assert json_get_str_array(doc, doc.len(), b"tags", mut out) == 9
+    assert json_get_bool(doc, doc.len(), b"notify_webhook") == 1
+    assert json_get_bool(doc, doc.len(), b"missing") == -1
+
+    let posts = b"[{\"id\":\"1\",\"tags\":[\"aegis\",\"release-1\"]},{\"id\":\"2\",\"tags\":[\"aegis\",\"aegis-2\"]}]"
+    let tags_out: [u8; 128] = [0; 128]
+    let tlen = collect_unique_tags_from_posts(posts, posts.len(), mut tags_out)
+    assert eq_prefix(tags_out, tlen.to_i32(), b"[\"aegis\",\"release-1\",\"aegis-2\"]")
+}

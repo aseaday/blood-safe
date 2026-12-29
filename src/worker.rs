@@ -1,5 +1,5 @@
 use crate::Manifest;
-use crate::policy::MAX_IO_BYTES;
+use crate::policy::{MAX_IO_BYTES, MAX_STORAGE_OBJECT_BYTES};
 use crate::runtime::HostOps;
 #[cfg(feature = "secrets")]
 use crate::secret::MAC_BYTES;
@@ -38,8 +38,8 @@ pub fn bounded(input: impl Read, max: usize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn read_bounded_payload(input: &mut impl Read, len: usize) -> Result<Vec<u8>> {
-    ensure!(len <= MAX_IO_BYTES, "ipc payload exceeds limit");
+fn read_bounded_payload(input: &mut impl Read, len: usize, max: usize) -> Result<Vec<u8>> {
+    ensure!(len <= max, "ipc payload exceeds limit");
     let mut buf = vec![0u8; len];
     input.read_exact(&mut buf)?;
     Ok(buf)
@@ -67,8 +67,13 @@ pub fn read_worker_msg(input: &mut impl Read) -> Result<Option<WorkerMsg>> {
         SECRET_MAC | NET_CALL | STORAGE_PUT => {
             let len1 = u32::from_le_bytes(frame[1..5].try_into()?) as usize;
             let len2 = u32::from_le_bytes(frame[5..9].try_into()?) as usize;
-            let first = String::from_utf8(read_bounded_payload(input, len1)?)?;
-            let second = read_bounded_payload(input, len2)?;
+            let max_second = if tag == STORAGE_PUT {
+                MAX_STORAGE_OBJECT_BYTES
+            } else {
+                MAX_IO_BYTES
+            };
+            let first = String::from_utf8(read_bounded_payload(input, len1, MAX_IO_BYTES)?)?;
+            let second = read_bounded_payload(input, len2, max_second)?;
             Ok(Some(match tag {
                 SECRET_MAC => WorkerMsg::SecretMac {
                     op: first,
@@ -89,7 +94,7 @@ pub fn read_worker_msg(input: &mut impl Read) -> Result<Option<WorkerMsg>> {
             let len1 = u32::from_le_bytes(frame[1..5].try_into()?) as usize;
             let len2 = u32::from_le_bytes(frame[5..9].try_into()?) as usize;
             ensure!(len2 == 0, "unexpected trailing length");
-            let key = String::from_utf8(read_bounded_payload(input, len1)?)?;
+            let key = String::from_utf8(read_bounded_payload(input, len1, MAX_IO_BYTES)?)?;
             Ok(Some(if tag == STORAGE_GET {
                 WorkerMsg::StorageGet { key }
             } else {
@@ -104,7 +109,10 @@ pub fn read_worker_msg(input: &mut impl Read) -> Result<Option<WorkerMsg>> {
 pub fn write_bytes_reply(out: &mut impl Write, data: Option<&[u8]>) -> Result<()> {
     match data {
         Some(bytes) => {
-            ensure!(bytes.len() <= MAX_IO_BYTES, "reply exceeds limit");
+            ensure!(
+                bytes.len() <= MAX_STORAGE_OBJECT_BYTES,
+                "reply exceeds limit"
+            );
             let len = i32::try_from(bytes.len())?;
             out.write_all(&len.to_le_bytes())?;
             out.write_all(bytes)?;
@@ -126,8 +134,13 @@ fn send_scalar(tag: u8, value: i64) -> Result<()> {
 }
 
 fn send_pair(tag: u8, a: &[u8], b: &[u8]) -> Result<()> {
+    let max_b = if tag == STORAGE_PUT {
+        MAX_STORAGE_OBJECT_BYTES
+    } else {
+        MAX_IO_BYTES
+    };
     ensure!(
-        a.len() <= MAX_IO_BYTES && b.len() <= MAX_IO_BYTES,
+        a.len() <= MAX_IO_BYTES && b.len() <= max_b,
         "ipc send too large"
     );
     let mut out = io::stdout().lock();
@@ -149,7 +162,7 @@ fn read_bytes_reply() -> Result<Option<Vec<u8>>> {
     }
     ensure!(status >= 0, "host denied request");
     let len = status as usize;
-    ensure!(len <= MAX_IO_BYTES, "host reply exceeds limit");
+    ensure!(len <= MAX_STORAGE_OBJECT_BYTES, "host reply exceeds limit");
     let mut buf = vec![0u8; len];
     io::stdin().read_exact(&mut buf)?;
     Ok(Some(buf))

@@ -45,6 +45,69 @@ impl SessionContext {
     }
 }
 
+/// Authenticated subject and roles within a tenant, constructed exclusively by trusted host code.
+/// Guests may only read this context when explicitly authorized by `capabilities.identity`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SubjectContext {
+    subject_id: String,
+    roles: Vec<String>,
+}
+
+impl SubjectContext {
+    pub fn new(subject_id: impl Into<String>, roles: Vec<String>) -> Result<Self> {
+        let subject_id = subject_id.into();
+        ensure!(
+            valid_subject_id(&subject_id),
+            "invalid authenticated subject identifier"
+        );
+        ensure!(roles.len() <= 32, "too many subject roles");
+        let mut normalized = Vec::with_capacity(roles.len());
+        for role in roles {
+            ensure!(valid_role_name(&role), "invalid subject role name");
+            if !normalized.contains(&role) {
+                normalized.push(role);
+            }
+        }
+        Ok(Self {
+            subject_id,
+            roles: normalized,
+        })
+    }
+
+    pub fn subject_id(&self) -> &str {
+        &self.subject_id
+    }
+
+    pub fn roles(&self) -> &[String] {
+        &self.roles
+    }
+
+    pub fn roles_csv(&self) -> String {
+        self.roles.join(",")
+    }
+
+    pub fn has_role(&self, role: &str) -> bool {
+        self.roles.iter().any(|r| r == role)
+    }
+}
+
+pub fn valid_subject_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':' | b'@'))
+}
+
+pub fn valid_role_name(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value.starts_with(|c: char| c.is_ascii_lowercase())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+}
+
 /// Trusted verifier checked on every controlled grant operation.
 pub trait SessionVerifier: Sync {
     fn verify(&self, session: &SessionContext) -> Result<()>;
