@@ -113,6 +113,17 @@ pub trait SessionVerifier: Sync {
     fn verify(&self, session: &SessionContext) -> Result<()>;
 }
 
+/// Unified host-side resolver binding an authenticated principal into an epoch-checked
+/// `SessionContext` scoped to an expected tenant across Native and HTTP entrypoints (#15).
+pub trait SubjectSessionResolver: SessionVerifier + Sync {
+    fn resolve_for_tenant(
+        &self,
+        principal: &str,
+        expected_tenant: &str,
+        auth_source: AuthSource,
+    ) -> Result<SessionContext>;
+}
+
 #[derive(Default)]
 struct RegistryState {
     next_version: u64,
@@ -184,5 +195,160 @@ impl SessionVerifier for SessionRegistry {
             "session mapping epoch invalidated"
         );
         Ok(())
+    }
+}
+
+impl SubjectSessionResolver for SessionRegistry {
+    fn resolve_for_tenant(
+        &self,
+        principal: &str,
+        expected_tenant: &str,
+        auth_source: AuthSource,
+    ) -> Result<SessionContext> {
+        let session = self.issue(principal, auth_source)?;
+        ensure!(
+            session.tenant() == expected_tenant,
+            "principal tenant binding does not match target tenant"
+        );
+        Ok(session)
+    }
+}
+
+/// Restart-persistent SQLite principal-to-tenant binding and revocation registry (#15).
+/// Persists monotonic `mapping_version` with `PRAGMA synchronous = FULL` so revocations
+/// and rebindings remain enforced after process restart.
+#[cfg(not(target_os = "hermit"))]
+pub struct SqliteSessionRegistry {
+    conn: Mutex<rusqlite::Connection>,
+}
+
+#[cfg(not(target_os = "hermit"))]
+impl SqliteSessionRegistry {
+    pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self> {
+        let conn = rusqlite::Connection::open(path)?;
+        Self::init(conn)
+    }
+
+    pub fn open_in_memory() -> Result<Self> {
+        let conn = rusqlite::Connection::open_in_memory()?;
+        Self::init(conn)
+    }
+
+    fn init(conn: rusqlite::Connection) -> Result<Self> {
+        conn.busy_timeout(std::time::Duration::from_millis(200))?;
+        conn.execute_batch(
+            "PRAGMA trusted_schema = OFF;
+             PRAGMA synchronous = FULL;
+             CREATE TABLE IF NOT EXISTS aegis_session_meta (
+                 id INTEGER PRIMARY KEY CHECK (id = 1),
+                 next_version INTEGER NOT NULL
+             );
+             INSERT OR IGNORE INTO aegis_session_meta(id, next_version) VALUES (1, 0);
+             CREATE TABLE IF NOT EXISTS aegis_principal_bindings (
+                 principal TEXT PRIMARY KEY,
+                 tenant TEXT NOT NULL,
+                 mapping_version INTEGER NOT NULL
+             );",
+        )?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
+    }
+
+    pub fn bind(&self, principal: &str, tenant: &str) -> Result<u64> {
+        ensure!(!principal.trim().is_empty(), "missing principal");
+        ensure!(!tenant.trim().is_empty(), "missing tenant");
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let current: i64 = tx.query_row(
+            "SELECT next_version FROM aegis_session_meta WHERE id = 1",
+            [],
+            |r| r.get(0),
+        )?;
+        let next = current
+            .checked_add(1)
+            .ok_or_else(|| anyhow::anyhow!("session version overflow"))?;
+        tx.execute(
+            "UPDATE aegis_session_meta SET next_version = ?1 WHERE id = 1",
+            [next],
+        )?;
+        tx.execute(
+            "INSERT INTO aegis_principal_bindings(principal, tenant, mapping_version)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(principal) DO UPDATE SET tenant = excluded.tenant, mapping_version = excluded.mapping_version",
+            rusqlite::params![principal, tenant, next],
+        )?;
+        tx.commit()?;
+        Ok(u64::try_from(next)?)
+    }
+
+    pub fn unbind(&self, principal: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let deleted = conn.execute(
+            "DELETE FROM aegis_principal_bindings WHERE principal = ?1",
+            [principal],
+        )?;
+        Ok(deleted > 0)
+    }
+
+    pub fn issue(&self, principal: &str, auth_source: AuthSource) -> Result<SessionContext> {
+        use rusqlite::OptionalExtension;
+        let conn = self.conn.lock().unwrap();
+        let row: Option<(String, i64)> = conn
+            .query_row(
+                "SELECT tenant, mapping_version FROM aegis_principal_bindings WHERE principal = ?1",
+                [principal],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((tenant, ver)) = row else {
+            anyhow::bail!("principal not bound");
+        };
+        Ok(SessionContext {
+            principal: principal.to_owned(),
+            tenant,
+            auth_source,
+            mapping_version: u64::try_from(ver)?,
+        })
+    }
+}
+
+#[cfg(not(target_os = "hermit"))]
+impl SessionVerifier for SqliteSessionRegistry {
+    fn verify(&self, session: &SessionContext) -> Result<()> {
+        use rusqlite::OptionalExtension;
+        let conn = self.conn.lock().unwrap();
+        let row: Option<(String, i64)> = conn
+            .query_row(
+                "SELECT tenant, mapping_version FROM aegis_principal_bindings WHERE principal = ?1",
+                [session.principal()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((tenant, active_ver)) = row else {
+            anyhow::bail!("principal binding revoked");
+        };
+        ensure!(
+            tenant == session.tenant() && u64::try_from(active_ver)? == session.mapping_version(),
+            "session mapping epoch invalidated"
+        );
+        Ok(())
+    }
+}
+
+#[cfg(not(target_os = "hermit"))]
+impl SubjectSessionResolver for SqliteSessionRegistry {
+    fn resolve_for_tenant(
+        &self,
+        principal: &str,
+        expected_tenant: &str,
+        auth_source: AuthSource,
+    ) -> Result<SessionContext> {
+        let session = self.issue(principal, auth_source)?;
+        ensure!(
+            session.tenant() == expected_tenant,
+            "principal tenant binding does not match target tenant"
+        );
+        Ok(session)
     }
 }

@@ -195,6 +195,7 @@ pub mod gateway {
     use crate::clock::{ClockBackend, SystemClock};
     #[cfg(all(feature = "data", not(target_os = "hermit")))]
     use crate::data::DataBackend;
+    use crate::identity::{AuthSource, SubjectSessionResolver};
     #[cfg(feature = "network")]
     use crate::network::NetworkBackend;
     use crate::policy::{HttpMethod, HttpRouteAuth, MAX_HTTP_IO_BYTES};
@@ -383,6 +384,7 @@ pub mod gateway {
         token_issuer: Option<&'a str>,
         clock: Option<&'a dyn ClockBackend>,
         audit: Option<&'a dyn HttpAuditSink>,
+        session_resolver: Option<&'a dyn SubjectSessionResolver>,
     }
 
     impl<'a> HttpGatewayServer<'a> {
@@ -418,6 +420,7 @@ pub mod gateway {
                 token_issuer: None,
                 clock: None,
                 audit: None,
+                session_resolver: None,
             })
         }
 
@@ -460,6 +463,14 @@ pub mod gateway {
         /// BEFORE a successful HTTP response is delivered to the client.
         pub fn with_audit(mut self, audit: &'a dyn HttpAuditSink) -> Self {
             self.audit = Some(audit);
+            self
+        }
+
+        /// Attach a unified session binding & revocation resolver (#15). When set, every
+        /// authenticated HTTP subject must hold an active binding for `self.tenant` and is
+        /// continuously verified via `Grant::with_session` during execution.
+        pub fn with_session_resolver(mut self, resolver: &'a dyn SubjectSessionResolver) -> Self {
+            self.session_resolver = Some(resolver);
             self
         }
 
@@ -598,7 +609,43 @@ pub mod gateway {
             let req_path = req.path.clone();
             let subject_id = subject.as_ref().map(|ctx| ctx.subject_id().to_owned());
 
+            let bound_session =
+                if let (Some(resolver), Some(ctx)) = (self.session_resolver, subject.as_ref()) {
+                    match resolver.resolve_for_tenant(
+                        ctx.subject_id(),
+                        self.tenant,
+                        AuthSource::Custom("http_token".to_owned()),
+                    ) {
+                        Ok(session) => Some((session, resolver)),
+                        Err(_) => {
+                            if let Some(audit) = self.audit {
+                                let _ = audit.record(HttpAuditRecord {
+                                    tenant: self.tenant.to_owned(),
+                                    subject: subject_id,
+                                    method: req_method,
+                                    path: req_path,
+                                    status: 401,
+                                    host_calls_used: 0,
+                                    outcome: "session_revoked".to_owned(),
+                                });
+                            }
+                            let resp = HttpResponse {
+                            status: 401,
+                            body: br#"{"errors":{"token":["session revoked or tenant mismatch"]}}"#
+                                .to_vec(),
+                        };
+                            let _ = write_http_response(&mut stream, &resp);
+                            return Ok(false);
+                        }
+                    }
+                } else {
+                    None
+                };
+
             let mut grant = Grant::new(self.policy, self.tenant, self.orders)?;
+            if let Some((session, resolver)) = bound_session {
+                grant = grant.with_session(session, resolver)?;
+            }
             if let Some(ctx) = subject {
                 grant = grant.with_subject(ctx);
             }

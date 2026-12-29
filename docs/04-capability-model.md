@@ -45,3 +45,17 @@ SQL 采用 UID 和原租户作为条件。当前行不存在或改绑时拒绝�
 ## 可信侧委托（F04）
 
 YAML 清单不接受 `delegation` 字段，Wasm 也不持有委托句柄。可信 Rust 侧已实现 [`DelegatedGrant`](../src/delegation.rs)（[ADR 0007](adr/0007-delegation.md)），强制执行权限严格缩窄、截止时间取最早值、从父授权原子切分预算（禁止复制放大）、链深上限（≤ 4）、祖先撤销向整棵子树传播以及子读取保守污染根来源集合。回归见 [`tests/delegation_and_migration.rs`](../tests/delegation_and_migration.rs)。
+
+## 跨入口身份绑定与撤销规则（#15）
+
+| 入口 | 可信身份来源 | `RequestAuthenticator` 适用条件 | 演示 vs 生产配置 |
+|---|---|---|---|
+| **原生服务（`aegis serve`）** | Unix 套接字内核对端凭据（`SO_PEERCRED` / `getpeereid`）经 SQLite `principals(uid -> tenant)` 解析 | 仅在跨机/不可信网络接入原生服务前作为外层签名与防重放网关使用；本机 Unix 域套接字直接信赖内核对端 UID | 演示可用本地单文件 SQLite；生产须保护 UID 分配与文件权限 `0600` |
+| **HTTP 网关（`HttpGatewayServer`）** | 路由 `auth: required/optional` 经 `SecretBackend::verify_token` 验证令牌生成 `SubjectContext(subject_id, roles)`；挂载 `with_session_resolver` 后再经 `SubjectSessionResolver` 绑定租户与单调 `mapping_version` | 面向外部无状态 API 客户端时，可与 `RequestAuthenticator`（HMAC-SHA256 + 时间窗 + 有界防重放 nonce 缓存）组合使用 | 演示可用内存 `SessionRegistry`；生产须挂载持久化 `SqliteSessionRegistry` 并在重启后保持撤销与版本号单调 |
+| **CLI / Hermit 测试台** | `AuthSource::TrustedCli` / `AuthSource::HermitHarness` | 仅用于离线开发、回归基准与可信运维工具 | 绝不直接暴露给不可信外部调用方 |
+
+### 撤销、映射变更与重启语义
+
+- **在途请求（In-flight）**：`Grant::with_session` 在每次受控宿主调用与最终响应交付前调用 `SessionVerifier::verify`（原生 `Database::lookup` 在同一 SQL 语句中复查 `principals(uid, tenant)`）。映射变更或撤销后，在途请求的下一步宿主调用立即 fail-closed。
+- **映射变更（Rebind）**：将主体从 `tenant-a` 改绑到 `tenant-b`，或解绑后重新绑定回 `tenant-a`，均会严格递增单调 `mapping_version`，旧 `SessionContext` 永久失效。
+- **重启持久化**：`SqliteSessionRegistry` 在 `PRAGMA synchronous = FULL` 下持久化 `aegis_session_meta.next_version` 与 `aegis_principal_bindings`；服务重启后已撤销主体与旧版本号会话持续被拒收（见 `tests/identity_unification.rs`）。
