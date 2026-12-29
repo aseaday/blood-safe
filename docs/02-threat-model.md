@@ -33,3 +33,12 @@ SDK 可被绕过。它帮助开发者生成与策略匹配的程序，不能成�
 - 尚不覆盖微架构、时间与资源侧信道、管理员篡改、底层漏洞或已失陷的虚拟机管理程序。没有端到端机密性证明。
 
 新增任何可观察出口时，重新评估数据来源、目的地、错误、重试、日志和时序，参见[信息流控制](07-information-flow.md)。外部抗攻击对抗测试见 [`tests/external_defense.rs`](../tests/external_defense.rs)。
+
+## 真实出站网络适配器职责与预算语义（#17）
+
+- **适配器职责（[`GuardedHttpNetworkAdapter`](../src/network.rs)）**：
+  1. `Grant::network_call` 先执行清单目录授权与 M1 信息流检查（未通过时直接拒绝、**不扣减**预算且不调用适配器）；
+  2. 适配器对每一跳（初始请求及 `301/302/303/307/308` 重定向）执行 `HostResolver` 解析 → `EgressGuard::validate_hop`（仅允许 `https://`、白名单主机、公网 IP，拒绝回环/私网/链路本地/云元数据/IPv4 映射私网 IPv6 与超限重定向）→ 直连已校验的 `SocketAddr`（防止二次解析 DNS Rebinding）；
+  3. 发送任何 HTTP 请求字节前强制执行 `TlsHandshakeCheck::verify`（证书链有效、未过期、RFC 6125 主机名/SAN 匹配）；
+  4. 全程强制总超时 `timeout` 与响应体上限 `max_response_bytes`。
+- **失败时的预算行为**：进入适配器后的失败（SSRF 拦截、重定向越界、TLS 证书/主机名校验失败、超时、超大响应）**仍消耗 1 次 `network_remaining` 与 1 次 `host_calls` 预算**，防止恶意模块借失败反复探测内网或耗时重试（见 [`tests/network_egress_adapter.rs`](../tests/network_egress_adapter.rs)）。
