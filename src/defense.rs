@@ -446,3 +446,172 @@ where
         }
     }
 }
+
+// ============================================================================
+// 5. Bounded Concurrency Pool, Bounded Queue & Overload Metrics (#20)
+// ============================================================================
+
+/// Configuration for in-service bounded concurrency and queueing (#20).
+#[derive(Clone, Copy, Debug)]
+pub struct ConcurrencyPoolConfig {
+    pub max_concurrent: usize,
+    pub max_queue_depth: usize,
+    pub queue_timeout: std::time::Duration,
+}
+
+/// Explicit overload rejection reason.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OverloadReason {
+    QueueFull,
+    QueueTimeout,
+}
+
+impl core::fmt::Display for OverloadReason {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            OverloadReason::QueueFull => f.write_str("service overloaded: queue full"),
+            OverloadReason::QueueTimeout => f.write_str("service overloaded: queue timeout"),
+        }
+    }
+}
+
+impl std::error::Error for OverloadReason {}
+
+/// Snapshot of concurrency pool utilization and overload metrics.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ConcurrencyMetrics {
+    pub in_flight: usize,
+    pub queued: usize,
+    pub max_observed_in_flight: usize,
+    pub max_observed_queued: usize,
+    pub accepted: u64,
+    pub completed: u64,
+    pub rejected_queue_full: u64,
+    pub rejected_queue_timeout: u64,
+}
+
+struct PoolState {
+    config: ConcurrencyPoolConfig,
+    in_flight: usize,
+    queued: usize,
+    max_observed_in_flight: usize,
+    max_observed_queued: usize,
+    accepted: u64,
+    completed: u64,
+    rejected_queue_full: u64,
+    rejected_queue_timeout: u64,
+}
+
+/// RAII concurrency permit releasing its slot and waking a queued waiter on drop
+/// (including error, client disconnect, or unwind paths).
+pub struct PoolPermit {
+    inner: Arc<(Mutex<PoolState>, std::sync::Condvar)>,
+}
+
+impl Drop for PoolPermit {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.inner;
+        let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+        st.in_flight = st.in_flight.saturating_sub(1);
+        st.completed = st.completed.saturating_add(1);
+        cvar.notify_one();
+    }
+}
+
+/// Thread-safe bounded concurrency + bounded waiting queue controller (#20).
+#[derive(Clone)]
+pub struct BoundedConcurrencyPool {
+    inner: Arc<(Mutex<PoolState>, std::sync::Condvar)>,
+}
+
+impl BoundedConcurrencyPool {
+    pub fn new(config: ConcurrencyPoolConfig) -> Result<Self> {
+        ensure!(config.max_concurrent > 0, "max_concurrent must be > 0");
+        Ok(Self {
+            inner: Arc::new((
+                Mutex::new(PoolState {
+                    config,
+                    in_flight: 0,
+                    queued: 0,
+                    max_observed_in_flight: 0,
+                    max_observed_queued: 0,
+                    accepted: 0,
+                    completed: 0,
+                    rejected_queue_full: 0,
+                    rejected_queue_timeout: 0,
+                }),
+                std::sync::Condvar::new(),
+            )),
+        })
+    }
+
+    pub fn acquire(&self) -> std::result::Result<PoolPermit, OverloadReason> {
+        let (lock, cvar) = &*self.inner;
+        let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let cfg = st.config;
+
+        if st.in_flight < cfg.max_concurrent {
+            st.in_flight += 1;
+            st.accepted += 1;
+            if st.in_flight > st.max_observed_in_flight {
+                st.max_observed_in_flight = st.in_flight;
+            }
+            return Ok(PoolPermit {
+                inner: Arc::clone(&self.inner),
+            });
+        }
+
+        if cfg.max_queue_depth == 0 || st.queued >= cfg.max_queue_depth {
+            st.rejected_queue_full += 1;
+            return Err(OverloadReason::QueueFull);
+        }
+
+        st.queued += 1;
+        if st.queued > st.max_observed_queued {
+            st.max_observed_queued = st.queued;
+        }
+        let deadline = std::time::Instant::now() + cfg.queue_timeout;
+        loop {
+            let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                st.queued = st.queued.saturating_sub(1);
+                st.rejected_queue_timeout += 1;
+                return Err(OverloadReason::QueueTimeout);
+            };
+            let (guard, wait_res) = cvar
+                .wait_timeout(st, remaining)
+                .unwrap_or_else(|e| e.into_inner());
+            st = guard;
+            if st.in_flight < cfg.max_concurrent {
+                st.queued = st.queued.saturating_sub(1);
+                st.in_flight += 1;
+                st.accepted += 1;
+                if st.in_flight > st.max_observed_in_flight {
+                    st.max_observed_in_flight = st.in_flight;
+                }
+                return Ok(PoolPermit {
+                    inner: Arc::clone(&self.inner),
+                });
+            }
+            if wait_res.timed_out() {
+                st.queued = st.queued.saturating_sub(1);
+                st.rejected_queue_timeout += 1;
+                return Err(OverloadReason::QueueTimeout);
+            }
+        }
+    }
+
+    pub fn metrics(&self) -> ConcurrencyMetrics {
+        let (lock, _) = &*self.inner;
+        let st = lock.lock().unwrap_or_else(|e| e.into_inner());
+        ConcurrencyMetrics {
+            in_flight: st.in_flight,
+            queued: st.queued,
+            max_observed_in_flight: st.max_observed_in_flight,
+            max_observed_queued: st.max_observed_queued,
+            accepted: st.accepted,
+            completed: st.completed,
+            rejected_queue_full: st.rejected_queue_full,
+            rejected_queue_timeout: st.rejected_queue_timeout,
+        }
+    }
+}

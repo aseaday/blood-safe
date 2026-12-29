@@ -187,41 +187,108 @@ pub fn serve(args: &[String]) -> Result<()> {
     let initial_wasm = bounded(File::open(module)?, aegis::MAX_MODULE_BYTES)?;
     aegis::abi::validate(&policy, &initial_wasm)?;
     let expected_sha256 = aegis::hash::sha256_hex(&initial_wasm);
-    let limiter = aegis::defense::RateLimiter::new(aegis::defense::RateLimitConfig {
-        max_requests_per_window: 120,
-        window_ms: 60_000,
-        max_inflight_per_principal: 4,
-        max_total_inflight: 32,
-    })?;
+    let limiter = std::sync::Arc::new(aegis::defense::RateLimiter::new(
+        aegis::defense::RateLimitConfig {
+            max_requests_per_window: 120,
+            window_ms: 60_000,
+            max_inflight_per_principal: 4,
+            max_total_inflight: 32,
+        },
+    )?);
+    let pool =
+        aegis::defense::BoundedConcurrencyPool::new(aegis::defense::ConcurrencyPoolConfig {
+            max_concurrent: 8,
+            max_queue_depth: 16,
+            queue_timeout: Duration::from_millis(250),
+        })?;
+    let yaml = std::sync::Arc::new(yaml);
+    let policy = std::sync::Arc::new(policy);
+    let module = std::sync::Arc::new(module.to_owned());
+    let expected_sha256 = std::sync::Arc::new(expected_sha256);
+    let db_path = std::sync::Arc::new(path.to_owned());
     let listener = UnixListener::bind(socket)?;
     std::fs::set_permissions(socket, Permissions::from_mode(0o600))?;
     for stream in listener.incoming() {
         let mut stream = stream?;
         stream.set_read_timeout(Some(Duration::from_secs(1)))?;
         stream.set_write_timeout(Some(Duration::from_secs(1)))?;
-        let mut reply = [0; 9];
-        match handle(
-            &mut stream,
-            &yaml,
-            &policy,
-            module,
-            &expected_sha256,
-            &limiter,
-            path,
-        ) {
-            Ok(value) => {
-                reply[0] = 1;
-                reply[1..].copy_from_slice(&value.to_le_bytes());
+        let permit = match pool.acquire() {
+            Ok(permit) => permit,
+            Err(reason) => {
+                let metrics = pool.metrics();
+                eprintln!(
+                    "{}",
+                    serde_json::json!({
+                        "event": "overloaded",
+                        "reason": reason.to_string(),
+                        "in_flight": metrics.in_flight,
+                        "queued": metrics.queued,
+                        "rejected_queue_full": metrics.rejected_queue_full,
+                        "rejected_queue_timeout": metrics.rejected_queue_timeout
+                    })
+                );
+                let mut reply = [0; 9];
+                reply[0] = 2;
+                let _ = stream.write_all(&reply);
+                if once {
+                    break;
+                }
+                continue;
             }
-            Err(error) => eprintln!(
-                "{}",
-                serde_json::json!({"event":"request_failed","message":error.to_string()})
-            ),
-        }
-        let _ = stream.write_all(&reply);
+        };
         if once {
+            let mut reply = [0; 9];
+            match handle(
+                &mut stream,
+                &yaml,
+                &policy,
+                &module,
+                &expected_sha256,
+                &limiter,
+                &db_path,
+            ) {
+                Ok(value) => {
+                    reply[0] = 1;
+                    reply[1..].copy_from_slice(&value.to_le_bytes());
+                }
+                Err(error) => eprintln!(
+                    "{}",
+                    serde_json::json!({"event":"request_failed","message":error.to_string()})
+                ),
+            }
+            let _ = stream.write_all(&reply);
+            drop(permit);
             break;
         }
+        let yaml = std::sync::Arc::clone(&yaml);
+        let policy = std::sync::Arc::clone(&policy);
+        let module = std::sync::Arc::clone(&module);
+        let expected_sha256 = std::sync::Arc::clone(&expected_sha256);
+        let limiter = std::sync::Arc::clone(&limiter);
+        let db_path = std::sync::Arc::clone(&db_path);
+        std::thread::spawn(move || {
+            let _permit = permit;
+            let mut reply = [0; 9];
+            match handle(
+                &mut stream,
+                &yaml,
+                &policy,
+                &module,
+                &expected_sha256,
+                &limiter,
+                &db_path,
+            ) {
+                Ok(value) => {
+                    reply[0] = 1;
+                    reply[1..].copy_from_slice(&value.to_le_bytes());
+                }
+                Err(error) => eprintln!(
+                    "{}",
+                    serde_json::json!({"event":"request_failed","message":error.to_string()})
+                ),
+            }
+            let _ = stream.write_all(&reply);
+        });
     }
     std::fs::remove_file(socket)?;
     Ok(())
@@ -233,6 +300,7 @@ pub fn client(socket: &str, id: i32) -> Result<()> {
     stream.write_all(&id.to_le_bytes())?;
     let mut reply = [0; 9];
     stream.read_exact(&mut reply)?;
+    ensure!(reply[0] != 2, "service overloaded");
     ensure!(reply[0] == 1, "request denied or failed");
     println!("{}", i64::from_le_bytes(reply[1..].try_into()?));
     Ok(())

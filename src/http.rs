@@ -386,6 +386,7 @@ pub mod gateway {
         clock: Option<&'a dyn ClockBackend>,
         audit: Option<&'a dyn HttpAuditSink>,
         session_resolver: Option<&'a dyn SubjectSessionResolver>,
+        concurrency: Option<&'a crate::defense::BoundedConcurrencyPool>,
     }
 
     impl<'a> HttpGatewayServer<'a> {
@@ -449,6 +450,7 @@ pub mod gateway {
                 clock: None,
                 audit: None,
                 session_resolver: None,
+                concurrency: None,
             })
         }
 
@@ -502,6 +504,15 @@ pub mod gateway {
             self
         }
 
+        /// Attach a bounded concurrency & queue overload controller (#20).
+        pub fn with_concurrency_pool(
+            mut self,
+            pool: &'a crate::defense::BoundedConcurrencyPool,
+        ) -> Self {
+            self.concurrency = Some(pool);
+            self
+        }
+
         pub fn local_addr(&self) -> Result<SocketAddr> {
             Ok(self.listener.local_addr()?)
         }
@@ -509,6 +520,25 @@ pub mod gateway {
         /// Handle a single incoming HTTP connection and return whether a Wasm guest executed.
         pub fn serve_one(&self) -> Result<bool> {
             let (mut stream, _) = self.listener.accept()?;
+            let _pool_permit = if let Some(pool) = self.concurrency {
+                match pool.acquire() {
+                    Ok(permit) => Some(permit),
+                    Err(_) => {
+                        let resp = HttpResponse {
+                            status: 503,
+                            body: br#"{"error":"overloaded"}"#.to_vec(),
+                        };
+                        let _ = write_http_response(&mut stream, &resp);
+                        let _ = stream.shutdown(std::net::Shutdown::Write);
+                        let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(20)));
+                        let mut drain = [0u8; 512];
+                        let _ = stream.read(&mut drain);
+                        return Ok(false);
+                    }
+                }
+            } else {
+                None
+            };
             let timeout = self.policy.timeout();
             let req_deadline = Instant::now() + timeout;
             let _ = stream.set_read_timeout(Some(timeout));

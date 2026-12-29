@@ -42,3 +42,11 @@ SDK 可被绕过。它帮助开发者生成与策略匹配的程序，不能成�
   3. 发送任何 HTTP 请求字节前强制执行 `TlsHandshakeCheck::verify`（证书链有效、未过期、RFC 6125 主机名/SAN 匹配）；
   4. 全程强制总超时 `timeout` 与响应体上限 `max_response_bytes`。
 - **失败时的预算行为**：进入适配器后的失败（SSRF 拦截、重定向越界、TLS 证书/主机名校验失败、超时、超大响应）**仍消耗 1 次 `network_remaining` 与 1 次 `host_calls` 预算**，防止恶意模块借失败反复探测内网或耗时重试（见 [`tests/network_egress_adapter.rs`](../tests/network_egress_adapter.rs)）。
+
+## 有界并发、队列与过载保护（#20）
+
+- **服务内并发控制器（[`BoundedConcurrencyPool`](../src/defense.rs)）**：同时接入原生 `aegis serve`（并发工作线程 + 默认 `max_concurrent=8, max_queue_depth=16, queue_timeout=250ms`）与 `HttpGatewayServer::with_concurrency_pool`。
+- **过载返回值与指标**：
+  - 原生服务过载立即返回首字节 `2`（`aegis query` 报告 `service overloaded`）并输出结构化 JSON 指标；HTTP 网关返回 `503 Service Unavailable`（`{"error":"overloaded"}`）。
+  - `ConcurrencyMetrics` 持续暴露 `in_flight`、`queued`、`max_observed_in_flight`、`max_observed_queued`、`accepted`、`completed`、`rejected_queue_full`、`rejected_queue_timeout`。
+  - `PoolPermit` 通过 RAII `Drop` 释放并发许可并唤醒等待队列，确保客户端断开、处理失败或线程 panic 路径均不泄漏许可（见 [`tests/concurrency_overload.rs`](../tests/concurrency_overload.rs)）。
