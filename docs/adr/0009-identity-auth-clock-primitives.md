@@ -39,4 +39,4 @@
 - 令牌默认无状态（靠 TTL 过期与密钥撤销失效），单令牌黑名单撤销留待持久化存储集成后按需补充。
 - `aegis-builder` 对使用 `capabilities.identity`、`capabilities.clock`、`password_auth` 或 `token_issuers` 的清单显式拒绝 Hermit 打包，避免静默降级。
 
-**证据与重审条件**　由 `tests/auth_primitives.rs`、`aegis-builder` 单测与 `evolution-loop/targets/01-realworld-cms` Blood `GET /api/user` 端到端测试验证。后续引入外部 OIDC/KMS 或多租户联合认证时重审本记录。
+**证据与重审条件**　由 `tests/auth_primitives.rs`、`aegis-builder` 单测与 `blood-safe-conformance/evolution-loop/targets/01-realworld-cms` Blood `GET /api/user` 端到端测试验证。后续引入外部 OIDC/KMS 或多租户联合认证时重审本记录。

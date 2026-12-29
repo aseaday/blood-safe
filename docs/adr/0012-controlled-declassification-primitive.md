@@ -38,4 +38,4 @@
 ## 证据
 
 - `tests/declassification.rs`：覆盖清单校验、未授权导入静态拒绝、允许路径（草稿降级发布 + 授权 Webhook 外发）、拒绝路径（匿名/低权角色 0 后端访问、未知规则）以及恶意 Wasm 替换路径（同时读 `members`/`draft_posts` 后调用 `declassify` 企图经 Webhook 外泄被 M1 阻断且 0 出网调用；直接写只读 `published_posts` 被拒绝且 0 写入）。
-- `evolution-loop/targets/02-ghost-cms-core/conformance/02_declassify_publish.hurl`：基于真实 Blood 编译的 Ghost CMS Core 端到端通过。
+- `blood-safe-conformance/evolution-loop/targets/02-ghost-cms-core/conformance/02_declassify_publish.hurl`：基于真实 Blood 编译的 Ghost CMS Core 端到端通过。

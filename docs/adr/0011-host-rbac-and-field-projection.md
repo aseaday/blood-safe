@@ -39,4 +39,4 @@
 ## 证据
 
 - `tests/rbac_projection.rs`：覆盖清单合法性校验（含反侧信道 `filter_fields` 校验）、HTTP 网关 `401`/`403`/`200`（验证零 Wasm 执行）、`allowed_roles` 恶意 Wasm 替换（验证后端访问计数为 0）、`readable_fields` 恶意 Wasm 原始转储验证私密字段不出现在输出中。
-- `evolution-loop/targets/02-ghost-cms-core/conformance/01_rbac_and_draft_isolation.hurl`：基于真实 Blood 编译的 Ghost CMS Core 端到端验证。
+- `blood-safe-conformance/evolution-loop/targets/02-ghost-cms-core/conformance/01_rbac_and_draft_isolation.hurl`：基于真实 Blood 编译的 Ghost CMS Core 端到端验证。

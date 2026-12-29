@@ -89,7 +89,7 @@ pub fn query(mode: i32) -> i64 needs { Data, Secret, Network, Storage } {
 
 ### 第一步：跑一遍全部核心测试（只要有 Rust，30 秒搞定）
 
-不用装 Blood、QEMU 或 Verus，直接验证全部 **54 项** 测试：
+核心测试使用 Rust 工具链，可独立运行。RealWorld、Ghost 和 ERP 应用、专用网关及依赖业务清单的测试已迁入独立仓库 `blood-safe-conformance`。将两个仓库放在同一父目录下，按照验证仓库的 README 运行端到端测试。
 
 ```sh
 cargo fmt --check

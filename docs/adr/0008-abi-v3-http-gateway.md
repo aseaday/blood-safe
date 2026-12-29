@@ -32,4 +32,4 @@
 
 **比较与代价**　相比让宿主调用 guest `alloc` 写入请求对象，Pull/Push 缓冲区契约把内存分配决策完全留在不可信客体内部（受 `StoreLimits` 限制），宿主只需做边界检查与单次拷贝，安全面最小且与 Blood `[u8]` / `mut [u8]` slice 原生匹配。代价是单次请求/响应受 64 KiB 上限约束，大文件上传/下载将留给后续大对象 Storage 原语（`GAP-007`）。
 
-**证据与重审条件**　由 `tests/http_gateway.rs`、`aegis-builder` 单测与 `evolution-loop/targets/01-realworld-cms` Blood 端到端网关验证。当后续引入流式响应、多头部响应控制或 Hermit 网络栈对齐时重审本记录。
+**证据与重审条件**　由 `tests/http_gateway.rs`、`aegis-builder` 单测与 `blood-safe-conformance/evolution-loop/targets/01-realworld-cms` Blood 端到端网关验证。当后续引入流式响应、多头部响应控制或 Hermit 网络栈对齐时重审本记录。
