@@ -1,54 +1,87 @@
 <p align="center"><img src="docs/aegis.png" width="112" alt="Aegis"></p>
 <h1 align="center">Aegis</h1>
-<p align="center"><a href="README.md">简体中文</a> · English · <a href="docs/README.md">Documentation (中文)</a></p>
+<p align="center"><a href="README.md">简体中文</a> · English · <a href="#quickstart">Quickstart</a> · <a href="docs/README.md">Docs (中文)</a> · <a href="docs/02-threat-model.md">Threat model (中文)</a></p>
 
-**Aegis is a security runtime for [Blood](https://github.com/anomalyco/blood) applications.** It controls what data a program can read, where it can send that data, and how much memory and processing time it can use.
+**Aegis provides a safe subset of the [Blood](https://github.com/anomalyco/blood) programming language, an SDK, and a runtime.**
 
-A bakery and the flower shop next door use the same checkout software. The baker opens today’s sales report and finds that the total includes the flowers sold next door.
+When a developer or an AI assistant rewrites an order lookup, what keeps one shop from seeing another’s orders? Aegis keeps that rule outside the application. Developers write business logic in Blood, the SDK generates bindings from a deployment manifest, and the runtime enforces access using the request identity.
 
-That can happen when a query leaves out the shop ID. With Aegis, the report asks for sales by date. Aegis identifies the shop from the signed-in account and returns only that shop’s records.
+## Quickstart
 
-An AI assistant rewriting the report can still get the arithmetic wrong, but the report has no way to ask for the florist’s records. The same restriction applies if an attacker uses AI to find a flaw and takes over the reporting code.
+Follow one order lookup through all three layers. You can generate bindings and run the demo on Linux or macOS with [the latest stable Rust toolchain](https://rustup.rs/). Only the optional source build requires the Blood compiler.
 
-## Incremental checks in Blood
+```sh
+git clone https://github.com/aseaday/blood-safe.git
+cd blood-safe
+cargo build --locked --bins --example compile_wat
+```
 
-Blood reuses earlier checks and skips tests unaffected by your edit. [The Blood team reports](https://github.com/anomalyco/blood#readme) that checking a one-line change to a compiler function in their 3.6-million-line codebase took about **0.2 seconds**. A full build also takes time to compile and link.
+### 1. Language subset · Write the lookup in Blood
 
-The Aegis [build script](scripts/blood-build.sh) generates Blood APIs from a YAML file and compiles your application into a WebAssembly (Wasm) module. The module runs in a sandbox. A Rust program outside the sandbox checks each request to read data, sign a message, or call an external service.
-
-## Try it
-
-In the example, the bakery (`alpha`) and the flower shop (`beta`) both have an order 42. Only the flower shop has an order 99. The [query function](examples/orders/lib.blood) takes just the order ID.
+The [orders example](examples/orders/lib.blood) separates local computation from data access. The helper `valid_id` checks for a positive order ID. The entry point `query` declares its data dependency with `needs { Data }`.
 
 ```blood
 @export("query")
 pub fn query(id: i32) -> i64 needs { Data } {
     if valid_id(id) { Data.cents(id) } else { -1 }
 }
+
+priv fn valid_id(id: i32) -> bool {
+    id > 0
+}
 ```
 
-Here, `needs { Data }` declares that the function needs data access. The [deployment manifest](examples/orders.yaml) limits reads to the current shop’s orders and allows one host call per request.
+The only argument to `Data.cents` is the order ID. Adding more dependencies to `needs` cannot grant additional permissions at deployment.
 
-### With Rust alone
+### 2. SDK · Generate bindings from a manifest
 
-On Linux or macOS, install [stable Rust](https://rustup.rs/) and run this from the repository root.
+The [orders manifest](examples/orders.yaml) allows read access to the current tenant’s orders and one host call per request. Generate the bindings to see what the application can call.
 
 ```sh
-cargo test --locked --test runtime tenant_is_bound_by_host
+out=$(mktemp -d)
+target/debug/aegis-sdk generate examples/orders.yaml "$out/orders"
+cat "$out/orders/aegis.blood"
 ```
 
-[This test](tests/runtime.rs) uses a smaller dataset. It rewrites the module to always request order 2, which belongs to the flower shop. The flower shop gets 33 cents and the bakery gets `-1`. Look for `tenant_is_bound_by_host ... ok` to confirm both results.
+```blood
+namespace orders
 
-### Build and run the Blood example
+extern service Data {
+    fn cents(id: i32) -> i64 = "aegis_order_cents";
+}
+```
 
-Put [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25) on your `PATH` or unpack it so the executable is at `target/toolchain/blood`. You also need a C compiler targeting wasm32. The first command installs Zig where the script can find it.
+The generated `aegis.blood` maps a Blood function to a host import. The accompanying `contract.json` records the entry point, signatures and required permission (`orders.read`) for build tools and AI coding assistants.
+
+### 3. Runtime · Look up the same order for two tenants
+
+To run without the Blood compiler, compile the [handwritten WebAssembly text module](examples/orders.wat) to Wasm. It calls the same import directly, skipping the Blood example’s ID check. The runtime still validates the imports and binds the tenant when the module reads an order.
+
+```sh
+target/debug/examples/compile_wat examples/orders.wat target/demo-orders.wasm
+target/debug/aegis examples/orders.yaml target/demo-orders.wasm alpha 99
+target/debug/aegis examples/orders.yaml target/demo-orders.wasm beta 99
+```
+
+Only `beta` has order 99. The first command prints `-1` (order not found), and the second prints `700` (amount in cents). Audit events go to stderr. The CLI takes a tenant argument for this demo. The [local service](scripts/service-smoke.sh) derives identity from the operating system user.
+
+**Try a denied operation.** Check the same module against the [compute-only manifest](examples/compute.yaml).
+
+```sh
+target/debug/aegis-sdk check examples/compute.yaml target/demo-orders.wasm
+```
+
+Expect exit code `1` and error code `denied_import`. The manifest does not grant access to `env.aegis_order_cents`. The runtime also checks imports at load time, even if you skip the SDK check.
+
+<details>
+<summary>Build and run the example from Blood source</summary>
+
+Add [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25) to `PATH` or install it at `target/toolchain/blood`. The command below installs Zig as a wasm32 C compiler. The script looks for `wasm-ld` automatically. Set `BLOOD_WASM_LD` to supply an absolute path.
 
 ```sh
 python3 -m pip install --target target/toolchain/cc ziglang==0.14.1
 ./scripts/smoke.sh
 ```
-
-The [script](scripts/smoke.sh) runs two queries each for the bakery and the flower shop. Amounts are in cents. Audit logs go to standard error.
 
 ```text
 alpha order 42 -> 1250
@@ -57,44 +90,31 @@ alpha order 99 -> -1
 beta order 99 -> 700
 ```
 
-Look at the last two lines. For the bakery, an order belonging to another shop looks just like a missing order.
+</details>
 
-### Try a different manifest
+## From order lookups to CMS and ERP workflows
 
-Check the same module against a [manifest that allows computation only](examples/compute.yaml).
+Applications can combine several capabilities. A CMS editor may be allowed to read drafts and publish articles. The host still checks which fields may appear in the published record.
 
-```sh
-target/debug/aegis-sdk check examples/compute.yaml target/orders.wasm
-```
+| Scenario | Host behavior | Evidence |
+| --- | --- | --- |
+| HTTP requests | Check routes, request size and roles before running Wasm. | [Gateway](tests/http_gateway.rs) · [Roles and fields](tests/rbac_projection.rs) |
+| CMS publishing | Copy only approved fields from a draft into the public record, keeping internal notes private. | [Release rules](docs/adr/0012-controlled-declassification-primitive.md) · [Tests](tests/declassification.rs) |
+| ERP inventory | Update stock and append a ledger entry in one transaction. Roll back the batch if any step fails. | [Transaction design](docs/adr/0014-declarative-atomic-data-transactions.md) · [Concurrency tests](tests/data_transactions.rs) |
+| Outbound data | After an order lookup, block delivery to a public-only destination even if the payload contains just the amount. | [Flow tests](tests/flow.rs) |
+| Resource limits | Enforce budgets for Wasm fuel, linear memory and host calls. | [Runtime tests](tests/runtime.rs) |
 
-**Expect this command to fail.** The module needs an order lookup API that the new manifest excludes. Aegis checks again at load time even if you skip this step.
+The [ABI](src/abi.rs) defines 24 host imports for the native runtime. Each application can use only the subset its manifest permits and its build supports. To write an application, start with the [Blood SDK](docs/09-blood-sdk.md), [manifest reference](docs/05-manifest-spec.md) and [commerce example](examples/commerce/).
 
-## Sending data to another service
+## Security scope
 
-The bakery’s order 42 comes to 1,250 cents. [This test](tests/flow.rs) asks the module to read the amount and send it to an endpoint that accepts only public data.
+Today, Blood’s `needs` declarations, generated SDK bindings and permitted Wasm imports define the practical scope of the subset. The project has no standalone checker for every Blood language construct. The [build script](scripts/blood-build.sh) checks the compiled artifact, and the [runtime](src/runtime.rs) treats the entire module as untrusted.
 
-The message contains just the number `1250`, without an order ID. Aegis knows the request has read order data and blocks the message. The test confirms that nothing reached the recipient.
+**Aegis is a research prototype.** The examples use test keys and simulated networking. The table describes the native runtime. The Hermit builder currently rejects the [ABI v3 HTTP gateway](docs/adr/0008-abi-v3-http-gateway.md) and general-purpose data operations.
 
-## Formal verification
+The [Verus model](verification/verus/grant_core.rs) proves selected properties, including budget conservation during delegation, access restrictions after revocation and label retention across module changes. [Differential tests](tests/formal_model.rs) compare a reference model with the implementation. The proofs do not cover the entire host, deployment configuration or business logic.
 
-Aegis tracks lookups per request. If a module uses the only lookup allowed, replacing it during the same request doesn’t buy another lookup.
-
-The repository includes [Verus proofs](verification/verus/grant_core.rs) for these properties of the core model.
-
-- Replacing a module preserves the tenant, remaining allowance, deadline, and sensitivity labels.
-- Splitting an allowance between a task and a subtask preserves the total.
-- Revoked or expired grants block further reads and result delivery.
-- A request marked as having read order data cannot send through the public channel.
-
-[Differential tests](tests/formal_model.rs) compare the reference model with the implementation on the same sequence of operations. The proofs cover the modeled rules. They cannot catch an overly permissive policy, an incorrect total, or a compromised host.
-
-## Project status
-
-Aegis is a research prototype. Examples use test keys and a simulated network. The demo CLI lets you choose a shop. The [local service](scripts/service-smoke.sh) uses the operating system's user identity and writes audit records to SQLite. Review the [threat model](docs/02-threat-model.md) before integrating real keys or external services.
-
-- To write an application, start with the [Blood SDK](docs/09-blood-sdk.md), [manifest guide](docs/05-manifest-spec.md), and [commerce example](examples/commerce/).
-- For runtime internals, see the [architecture](docs/01-architecture.md), [security properties and evidence](docs/03-security-invariants.md), and [Hermit benchmarks](docs/14-benchmarks.md).
-- To check the proofs, see the [verification script](scripts/verify-verus.sh). The Rust test suite runs separately from Verus.
+[Architecture](docs/01-architecture.md) · [Security invariants](docs/03-security-invariants.md) · [Verification script](scripts/verify-verus.sh) · [Benchmarks](docs/14-benchmarks.md)
 
 ## Contributing
 
