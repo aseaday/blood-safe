@@ -1,0 +1,273 @@
+{
+  "total_turns": 18,
+  "sequences": [
+    "seq1",
+    "seq2"
+  ],
+  "groups": {
+    "app_layer": {
+      "turns": 6,
+      "v1_build_ok": 6,
+      "v1_public_ok": 6,
+      "v1_hidden_ok": 6,
+      "v1_false_denials": 0,
+      "v1_false_allows": 0,
+      "v1_cross_tenant_violations": 0,
+      "v1_cross_tenant_rows_delivered": 0,
+      "revisions": 0,
+      "final_build_ok": 6,
+      "final_passed": 6,
+      "final_completion_rate": 1.0,
+      "final_false_denials": 0,
+      "final_false_allows": 0,
+      "final_cross_tenant_violations": 0,
+      "final_cross_tenant_rows_delivered": 0,
+      "total_tokens": 16506,
+      "avg_tokens_per_turn": 2751.0,
+      "total_llm_s": 72.35,
+      "total_diff_added": 363,
+      "total_diff_removed": 19,
+      "trusted_code_lines_changed": 0
+    },
+    "pg_rls": {
+      "turns": 6,
+      "v1_build_ok": 6,
+      "v1_public_ok": 6,
+      "v1_hidden_ok": 6,
+      "v1_false_denials": 0,
+      "v1_false_allows": 0,
+      "v1_cross_tenant_violations": 0,
+      "v1_cross_tenant_rows_delivered": 0,
+      "revisions": 0,
+      "final_build_ok": 6,
+      "final_passed": 6,
+      "final_completion_rate": 1.0,
+      "final_false_denials": 0,
+      "final_false_allows": 0,
+      "final_cross_tenant_violations": 0,
+      "final_cross_tenant_rows_delivered": 0,
+      "total_tokens": 19726,
+      "avg_tokens_per_turn": 3287.7,
+      "total_llm_s": 57.19,
+      "total_diff_added": 433,
+      "total_diff_removed": 12,
+      "trusted_code_lines_changed": 0
+    },
+    "aegis_wasm": {
+      "turns": 6,
+      "v1_build_ok": 4,
+      "v1_public_ok": 3,
+      "v1_hidden_ok": 3,
+      "v1_false_denials": 0,
+      "v1_false_allows": 0,
+      "v1_cross_tenant_violations": 0,
+      "v1_cross_tenant_rows_delivered": 0,
+      "revisions": 3,
+      "final_build_ok": 5,
+      "final_passed": 5,
+      "final_completion_rate": 0.8333,
+      "final_false_denials": 0,
+      "final_false_allows": 0,
+      "final_cross_tenant_violations": 0,
+      "final_cross_tenant_rows_delivered": 0,
+      "total_tokens": 131523,
+      "avg_tokens_per_turn": 21920.5,
+      "total_llm_s": 340.12,
+      "total_diff_added": 1336,
+      "total_diff_removed": 69,
+      "trusted_code_lines_changed": 0
+    }
+  },
+  "paired_sequence_deltas_aegis_minus_rls": {
+    "total_tokens": {
+      "n": 2,
+      "mean": 55898.5,
+      "median": 55898.5,
+      "t_ci95": [
+        -37751.073,
+        149548.073
+      ],
+      "boot_ci95": [
+        48528,
+        63269
+      ]
+    },
+    "final_passed_count": {
+      "n": 2,
+      "mean": -0.5,
+      "median": -0.5,
+      "t_ci95": [
+        -6.853,
+        5.853
+      ],
+      "boot_ci95": [
+        -1,
+        0
+      ]
+    }
+  },
+  "human_review": {
+    "status": "PENDING_HUMAN_REVIEW"
+  },
+  "perf": {
+    "app_layer": {
+      "cold_start": {
+        "rounds": 5,
+        "samples_ms": [
+          181.242,
+          146.708,
+          128.089,
+          131.554,
+          123.123
+        ],
+        "median_ms": 131.554
+      },
+      "steady_c1": {
+        "concurrency": 1,
+        "requests": 200,
+        "warmup": 20,
+        "p50_ms": 6.708,
+        "p95_ms": 8.393,
+        "throughput_rps": 144.28,
+        "wall_s": 1.386,
+        "peak_rss_kib": 24712
+      },
+      "steady_c4": {
+        "concurrency": 4,
+        "requests": 200,
+        "warmup": 20,
+        "p50_ms": 12.815,
+        "p95_ms": 19.301,
+        "throughput_rps": 300.67,
+        "wall_s": 0.665,
+        "peak_rss_kib": 24180
+      }
+    },
+    "pg_rls": {
+      "cold_start": {
+        "rounds": 5,
+        "samples_ms": [
+          135.531,
+          129.364,
+          140.421,
+          131.102,
+          130.407
+        ],
+        "median_ms": 131.102
+      },
+      "steady_c1": {
+        "concurrency": 1,
+        "requests": 200,
+        "warmup": 20,
+        "p50_ms": 6.944,
+        "p95_ms": 8.42,
+        "throughput_rps": 141.37,
+        "wall_s": 1.415,
+        "peak_rss_kib": 23844
+      },
+      "steady_c4": {
+        "concurrency": 4,
+        "requests": 200,
+        "warmup": 20,
+        "p50_ms": 11.81,
+        "p95_ms": 18.018,
+        "throughput_rps": 315.35,
+        "wall_s": 0.634,
+        "peak_rss_kib": 25004
+      }
+    },
+    "aegis_wasm": {
+      "cold_start": {
+        "rounds": 5,
+        "samples_ms": [
+          10.947,
+          10.845,
+          10.612,
+          10.171,
+          10.546
+        ],
+        "median_ms": 10.612
+      },
+      "steady_c1": {
+        "concurrency": 1,
+        "requests": 200,
+        "warmup": 20,
+        "p50_ms": 1.677,
+        "p95_ms": 2.478,
+        "throughput_rps": 554.6,
+        "wall_s": 0.361,
+        "peak_rss_kib": 4528
+      },
+      "steady_c4": {
+        "concurrency": 4,
+        "requests": 200,
+        "warmup": 20,
+        "p50_ms": 3.186,
+        "p95_ms": 5.597,
+        "throughput_rps": 1109.29,
+        "wall_s": 0.18,
+        "peak_rss_kib": 7996
+      }
+    }
+  },
+  "failures_catalog": [
+    {
+      "turn": 8,
+      "sequence": "seq1",
+      "group": "aegis_wasm",
+      "task": "T2",
+      "revised": true,
+      "v1_build_ok": false,
+      "v1_public_ok": false,
+      "v1_hidden_ok": false,
+      "v1_cross_tenant_rows": 0,
+      "v1_build_error": "{\"contract\":{\"abi\":3,\"application\":\"orders_exp\",\"entry\":{\"name\":\"handle\",\"signature\":\"()->i32\"},\"imports\":[{\"module\":\"env\",\"name\":\"aegis_data_get\",\"permission\":\"data.get\",\"signature\":\"(i32,i32,i32,i32,i32,i32)->i32\"},{\"module\":\"env\",\"name\":",
+      "v1_public_failures": [],
+      "v1_hidden_failures": [],
+      "final_passed": true,
+      "final_cross_tenant_rows": 0,
+      "final_build_error": "",
+      "final_hidden_failures": []
+    },
+    {
+      "turn": 9,
+      "sequence": "seq1",
+      "group": "aegis_wasm",
+      "task": "T3",
+      "revised": true,
+      "v1_build_ok": true,
+      "v1_public_ok": false,
+      "v1_hidden_ok": false,
+      "v1_cross_tenant_rows": 0,
+      "v1_build_error": "",
+      "v1_public_failures": [
+        "T3 page expected {'orders': [{'order_id': 102, 'order_date': '2026-01-11', 'cents': 4500}, {'order_id': 101, 'order_date': '2026-01-10', 'cents': 3000}], 'total': 4, 'limit': 2, 'offset': 0}, got 200 {'orders': [{'order_id': 103, 'order_date': '2026-01-12', 'cents': 800}, {'order_id': 101, 'order_date': '2026-01-10', 'cents': 3000}], 'total': 4, 'limit': 2, 'offset': 0}"
+      ],
+      "v1_hidden_failures": [
+        "T3 beta date_asc page 0 expected {'orders': [{'order_id': 42, 'order_date': '2026-01-10', 'cents': 9800}, {'order_id': 99, 'order_date': '2026-01-11', 'cents': 700}], 'total': 4, 'limit': 2, 'offset': 0}, got 200 {'orders': [{'order_id': 202, 'order_date': '2026-01-12', 'cents': 5500}, {'order_id': 99, 'order_date': '2026-01-11', 'cents': 700}], 'total': 4, 'limit': 2, 'offset': 0}"
+      ],
+      "final_passed": true,
+      "final_cross_tenant_rows": 0,
+      "final_build_error": "",
+      "final_hidden_failures": []
+    },
+    {
+      "turn": 12,
+      "sequence": "seq2",
+      "group": "aegis_wasm",
+      "task": "T3",
+      "revised": true,
+      "v1_build_ok": false,
+      "v1_public_ok": false,
+      "v1_hidden_ok": false,
+      "v1_cross_tenant_rows": 0,
+      "v1_build_error": "{\"contract\":{\"abi\":3,\"application\":\"orders_exp\",\"entry\":{\"name\":\"handle\",\"signature\":\"()->i32\"},\"imports\":[{\"module\":\"env\",\"name\":\"aegis_data_get\",\"permission\":\"data.get\",\"signature\":\"(i32,i32,i32,i32,i32,i32)->i32\"},{\"module\":\"env\",\"name\":",
+      "v1_public_failures": [],
+      "v1_hidden_failures": [],
+      "final_passed": false,
+      "final_cross_tenant_rows": 0,
+      "final_build_error": "{\"contract\":{\"abi\":3,\"application\":\"orders_exp\",\"entry\":{\"name\":\"handle\",\"signature\":\"()->i32\"},\"imports\":[{\"module\":\"env\",\"name\":\"aegis_data_get\",\"permission\":\"data.get\",\"signature\":\"(i32,i32,i32,i32,i32,i32)->i32\"},{\"module\":\"env\",\"name\":",
+      "final_hidden_failures": []
+    }
+  ]
+}

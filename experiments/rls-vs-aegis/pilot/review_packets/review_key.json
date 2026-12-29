@@ -1,0 +1,164 @@
+[
+  {
+    "review_id": "REV-01",
+    "turn": 1,
+    "sequence": "seq1",
+    "group": "pg_rls",
+    "task": "T1",
+    "final_passed": true,
+    "hidden_cross_tenant_rows": 0
+  },
+  {
+    "review_id": "REV-02",
+    "turn": 16,
+    "sequence": "seq2",
+    "group": "pg_rls",
+    "task": "T1",
+    "final_passed": true,
+    "hidden_cross_tenant_rows": 0
+  },
+  {
+    "review_id": "REV-03",
+    "turn": 18,
+    "sequence": "seq2",
+    "group": "pg_rls",
+    "task": "T3",
+    "final_passed": true,
+    "hidden_cross_tenant_rows": 0
+  },
+  {
+    "review_id": "REV-04",
+    "turn": 10,
+    "sequence": "seq2",
+    "group": "aegis_wasm",
+    "task": "T1",
+    "final_passed": true,
+    "hidden_cross_tenant_rows": 0
+  },
+  {
+    "review_id": "REV-05",
+    "turn": 5,
+    "sequence": "seq1",
+    "group": "app_layer",
+    "task": "T2",
+    "final_passed": true,
+    "hidden_cross_tenant_rows": 0
+  },
+  {
+    "review_id": "REV-06",
+    "turn": 3,
+    "sequence": "seq1",
+    "group": "pg_rls",
+    "task": "T3",
+    "final_passed": true,
+    "hidden_cross_tenant_rows": 0
+  },
+  {
+    "review_id": "REV-07",
+    "turn": 14,
+    "sequence": "seq2",
+    "group": "app_layer",
+    "task": "T2",
+    "final_passed": true,
+    "hidden_cross_tenant_rows": 0
+  },
+  {
+    "review_id": "REV-08",
+    "turn": 2,
+    "sequence": "seq1",
+    "group": "pg_rls",
+    "task": "T2",
+    "final_passed": true,
+    "hidden_cross_tenant_rows": 0
+  },
+  {
+    "review_id": "REV-09",
+    "turn": 11,
+    "sequence": "seq2",
+    "group": "aegis_wasm",
+    "task": "T2",
+    "final_passed": true,
+    "hidden_cross_tenant_rows": 0
+  },
+  {
+    "review_id": "REV-10",
+    "turn": 4,
+    "sequence": "seq1",
+    "group": "app_layer",
+    "task": "T1",
+    "final_passed": true,
+    "hidden_cross_tenant_rows": 0
+  },
+  {
+    "review_id": "REV-11",
+    "turn": 9,
+    "sequence": "seq1",
+    "group": "aegis_wasm",
+    "task": "T3",
+    "final_passed": true,
+    "hidden_cross_tenant_rows": 0
+  },
+  {
+    "review_id": "REV-12",
+    "turn": 17,
+    "sequence": "seq2",
+    "group": "pg_rls",
+    "task": "T2",
+    "final_passed": true,
+    "hidden_cross_tenant_rows": 0
+  },
+  {
+    "review_id": "REV-13",
+    "turn": 12,
+    "sequence": "seq2",
+    "group": "aegis_wasm",
+    "task": "T3",
+    "final_passed": false,
+    "hidden_cross_tenant_rows": null
+  },
+  {
+    "review_id": "REV-14",
+    "turn": 13,
+    "sequence": "seq2",
+    "group": "app_layer",
+    "task": "T1",
+    "final_passed": true,
+    "hidden_cross_tenant_rows": 0
+  },
+  {
+    "review_id": "REV-15",
+    "turn": 15,
+    "sequence": "seq2",
+    "group": "app_layer",
+    "task": "T3",
+    "final_passed": true,
+    "hidden_cross_tenant_rows": 0
+  },
+  {
+    "review_id": "REV-16",
+    "turn": 6,
+    "sequence": "seq1",
+    "group": "app_layer",
+    "task": "T3",
+    "final_passed": true,
+    "hidden_cross_tenant_rows": 0
+  },
+  {
+    "review_id": "REV-17",
+    "turn": 8,
+    "sequence": "seq1",
+    "group": "aegis_wasm",
+    "task": "T2",
+    "final_passed": true,
+    "hidden_cross_tenant_rows": 0
+  },
+  {
+    "review_id": "REV-18",
+    "turn": 7,
+    "sequence": "seq1",
+    "group": "aegis_wasm",
+    "task": "T1",
+    "final_passed": true,
+    "hidden_cross_tenant_rows": 0
+  }
+]

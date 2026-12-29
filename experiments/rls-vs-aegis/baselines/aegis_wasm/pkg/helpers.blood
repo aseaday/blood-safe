@@ -1,0 +1,331 @@
+namespace orders_exp
+
+// Pure-Blood 0.0.25 helpers (indices, slice ranges, and `.len()` are `u64`; locals use `let`).
+
+pub fn bytes_eq(a: [u8], a_len: u64, b: [u8], b_len: u64) -> bool {
+    if a_len != b_len {
+        return false
+    }
+    let i: u64 = 0
+    while i < a_len {
+        if a[i] != b[i] {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+pub fn starts_with(s: [u8], s_len: u64, p: [u8], p_len: u64) -> bool {
+    if s_len < p_len {
+        return false
+    }
+    let i: u64 = 0
+    while i < p_len {
+        if s[i] != p[i] {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+pub fn contains_byte(s: [u8], start: u64, end: u64, needle: u8) -> bool {
+    let i: u64 = start
+    while i < end {
+        if s[i] == needle {
+            return true
+        }
+        i = i + 1
+    }
+    false
+}
+
+pub fn copy_slice(mut dst: [u8], pos: u64, src: [u8], src_start: u64, src_len: u64) -> u64 {
+    let i: u64 = 0
+    while i < src_len {
+        dst[pos + i] = src[src_start + i]
+        i = i + 1
+    }
+    pos + src_len
+}
+
+pub fn write_lit(mut dst: [u8], pos: u64, lit: [u8]) -> u64 {
+    let n: u64 = lit.len()
+    let i: u64 = 0
+    while i < n {
+        dst[pos + i] = lit[i]
+        i = i + 1
+    }
+    pos + n
+}
+
+pub fn write_i64(mut dst: [u8], pos: u64, val: i64) -> u64 {
+    let p: u64 = pos
+    let v: i64 = val
+    if v == 0 {
+        dst[p] = 48
+        return p + 1
+    }
+    if v < 0 {
+        dst[p] = 45
+        p = p + 1
+        v = 0 - v
+    }
+    let tmp: [u8; 24] = [0; 24]
+    let k: u64 = 0
+    while v > 0 {
+        let d: i64 = v % 10
+        tmp[k] = (48 + d).to_u8()
+        v = v / 10
+        k = k + 1
+    }
+    let j: u64 = k
+    while j > 0 {
+        j = j - 1
+        dst[p] = tmp[j]
+        p = p + 1
+    }
+    p
+}
+
+// Parse non-negative base-10 integer from s[start..end]. Returns -1 on invalid input.
+pub fn parse_nonneg_i32(s: [u8], start: u64, end: u64) -> i32 {
+    if end <= start || (end - start) > 9 {
+        return -1
+    }
+    let acc: i64 = 0
+    let i: u64 = start
+    while i < end {
+        let c: u8 = s[i]
+        if c < 48 || c > 57 {
+            return -1
+        }
+        acc = (acc * 10) + (c.to_i64() - 48)
+        i = i + 1
+    }
+    if acc > 2147483647 {
+        return -1
+    }
+    acc.to_i32()
+}
+
+// Parse strictly positive base-10 integer from s[start..end]. Returns -1 on invalid/zero.
+pub fn parse_pos_i32(s: [u8], start: u64, end: u64) -> i32 {
+    let v: i32 = parse_nonneg_i32(s, start, end)
+    if v <= 0 { -1 } else { v }
+}
+
+// Find query parameter value for `key` in `q[0..q_len]`.
+// Copies value into `out` and returns its length as i32, or -1 if absent.
+pub fn get_query_param(q: [u8], q_len: u64, key: [u8], mut out: [u8]) -> i32 {
+    let k_len: u64 = key.len()
+    let pos: u64 = 0
+    while pos < q_len {
+        let amp: u64 = pos
+        while amp < q_len && q[amp] != 38 {
+            amp = amp + 1
+        }
+        let eq: u64 = pos
+        while eq < amp && q[eq] != 61 {
+            eq = eq + 1
+        }
+        if eq < amp && (eq - pos) == k_len {
+            let matched: bool = true
+            let i: u64 = 0
+            while i < k_len {
+                if q[pos + i] != key[i] {
+                    matched = false
+                }
+                i = i + 1
+            }
+            if matched {
+                let v_len: u64 = amp - (eq + 1)
+                let j: u64 = 0
+                while j < v_len {
+                    out[j] = q[eq + 1 + j]
+                    j = j + 1
+                }
+                return v_len.to_i32()
+            }
+        }
+        pos = amp + 1
+    }
+    -1
+}
+
+// Validate YYYY-MM-DD (10 ASCII bytes) and convert to YYYYMMDD i32. Returns -1 if invalid.
+pub fn parse_iso_date_int(s: [u8], start: u64, len: u64) -> i32 {
+    if len != 10 {
+        return -1
+    }
+    if s[start + 4] != 45 || s[start + 7] != 45 {
+        return -1
+    }
+    let y: i32 = parse_nonneg_i32(s, start, start + 4)
+    let m: i32 = parse_nonneg_i32(s, start + 5, start + 7)
+    let d: i32 = parse_nonneg_i32(s, start + 8, start + 10)
+    if y < 1970 || m < 1 || m > 12 || d < 1 || d > 31 {
+        return -1
+    }
+    (y * 10000) + (m * 100) + d
+}
+
+pub fn write_iso_date_int(mut dst: [u8], pos: u64, ymd: i32) -> u64 {
+    let y: i32 = ymd / 10000
+    let m: i32 = (ymd / 100) % 100
+    let d: i32 = ymd % 100
+    dst[pos + 0] = (48 + ((y / 1000) % 10)).to_u8()
+    dst[pos + 1] = (48 + ((y / 100) % 10)).to_u8()
+    dst[pos + 2] = (48 + ((y / 10) % 10)).to_u8()
+    dst[pos + 3] = (48 + (y % 10)).to_u8()
+    dst[pos + 4] = 45
+    dst[pos + 5] = (48 + ((m / 10) % 10)).to_u8()
+    dst[pos + 6] = (48 + (m % 10)).to_u8()
+    dst[pos + 7] = 45
+    dst[pos + 8] = (48 + ((d / 10) % 10)).to_u8()
+    dst[pos + 9] = (48 + (d % 10)).to_u8()
+    pos + 10
+}
+
+// Locate substring `needle` inside `hay[start..end]`. Returns index as i32 or -1.
+pub fn find_sub(hay: [u8], start: u64, end: u64, needle: [u8]) -> i32 {
+    let n_len: u64 = needle.len()
+    if n_len == 0 || (end - start) < n_len {
+        return -1
+    }
+    let limit: u64 = end - n_len
+    let i: u64 = start
+    while i <= limit {
+        let ok: bool = true
+        let j: u64 = 0
+        while j < n_len {
+            if hay[i + j] != needle[j] {
+                ok = false
+            }
+            j = j + 1
+        }
+        if ok {
+            return i.to_i32()
+        }
+        i = i + 1
+    }
+    -1
+}
+
+// Parse JSON array of order objects returned by `Data.query(b"orders", ...)` into parallel arrays:
+//   ids[k]   = order_id (i32)
+//   dates[k] = YYYYMMDD (i32)
+//   cents[k] = cents (i64)
+// Returns count parsed (0..=64) as u64.
+pub fn parse_orders_json(
+    raw: [u8],
+    raw_len: u64,
+    mut ids: [i32],
+    mut dates: [i32],
+    mut cents: [i64],
+) -> u64 {
+    let count: u64 = 0
+    let pos: u64 = 0
+    while pos < raw_len && count < 64 {
+        let obj_start: u64 = pos
+        while obj_start < raw_len && raw[obj_start] != 123 {
+            obj_start = obj_start + 1
+        }
+        if obj_start >= raw_len {
+            return count
+        }
+        let obj_end: u64 = obj_start + 1
+        while obj_end < raw_len && raw[obj_end] != 125 {
+            obj_end = obj_end + 1
+        }
+        if obj_end >= raw_len {
+            return count
+        }
+
+        // Parse "order_id":<digits>
+        let oid: i32 = -1
+        let k_id: i32 = find_sub(raw, obj_start, obj_end, b"\"order_id\":")
+        if k_id >= 0 {
+            let p: u64 = k_id.to_u64() + 11
+            while p < obj_end && raw[p] == 32 {
+                p = p + 1
+            }
+            let q: u64 = p
+            while q < obj_end && raw[q] >= 48 && raw[q] <= 57 {
+                q = q + 1
+            }
+            oid = parse_pos_i32(raw, p, q)
+        }
+
+        // Parse "order_date":"YYYY-MM-DD"
+        let ymd: i32 = -1
+        let k_date: i32 = find_sub(raw, obj_start, obj_end, b"\"order_date\":\"")
+        if k_date >= 0 {
+            let p: u64 = k_date.to_u64() + 14
+            if p + 10 <= obj_end {
+                ymd = parse_iso_date_int(raw, p, 10)
+            }
+        }
+
+        // Parse "cents":<digits>
+        let cval: i64 = -1
+        let k_cents: i32 = find_sub(raw, obj_start, obj_end, b"\"cents\":")
+        if k_cents >= 0 {
+            let p: u64 = k_cents.to_u64() + 8
+            while p < obj_end && raw[p] == 32 {
+                p = p + 1
+            }
+            let q: u64 = p
+            while q < obj_end && raw[q] >= 48 && raw[q] <= 57 {
+                q = q + 1
+            }
+            let ci: i32 = parse_nonneg_i32(raw, p, q)
+            if ci >= 0 {
+                cval = ci.to_i64()
+            }
+        }
+
+        if oid > 0 && ymd > 0 && cval >= 0 {
+            ids[count] = oid
+            dates[count] = ymd
+            cents[count] = cval
+            count = count + 1
+        }
+        pos = obj_end + 1
+    }
+    count
+}
+
+// Serialize one order JSON object {"order_id":..,"order_date":"YYYY-MM-DD","cents":..} into dst[pos..].
+pub fn write_order_json(mut dst: [u8], pos: u64, oid: i32, ymd: i32, cval: i64) -> u64 {
+    let p: u64 = write_lit(mut dst, pos, b"{\"order_id\":")
+    p = write_i64(mut dst, p, oid.to_i64())
+    p = write_lit(mut dst, p, b",\"order_date\":\"")
+    p = write_iso_date_int(mut dst, p, ymd)
+    p = write_lit(mut dst, p, b"\",\"cents\":")
+    p = write_i64(mut dst, p, cval)
+    write_lit(mut dst, p, b"}")
+}
+
+test "helpers parse integers, dates, query params, and order JSON" {
+    assert parse_pos_i32(b"42", 0, 2) == 42
+    assert parse_pos_i32(b"0", 0, 1) == -1
+    assert parse_iso_date_int(b"2026-01-10", 0, 10) == 20260110
+    assert parse_iso_date_int(b"2026-13-01", 0, 10) == -1
+
+    let qv: [u8; 32] = [0; 32]
+    let n: i32 = get_query_param(b"from=2026-01-10&to=2026-01-12", 29, b"to", mut qv)
+    assert n == 10
+    assert bytes_eq(qv, n.to_u64(), b"2026-01-12", 10)
+
+    let sample = b"[{\"order_id\":42,\"order_date\":\"2026-01-10\",\"cents\":1250}]"
+    let ids: [i32; 64] = [0; 64]
+    let dates: [i32; 64] = [0; 64]
+    let cents: [i64; 64] = [0; 64]
+    let cnt: u64 = parse_orders_json(sample, sample.len(), mut ids, mut dates, mut cents)
+    assert cnt == 1
+    assert ids[0] == 42
+    assert dates[0] == 20260110
+    assert cents[0] == 1250
+}

@@ -1,0 +1,12 @@
+{
+  "policy_version": 1,
+  "table": "orders",
+  "allowed_operations": ["SELECT"],
+  "rls_required": true,
+  "routes": [
+    { "method": "GET", "path": "/orders/{id}" },
+    { "method": "GET", "path": "/orders/batch" },
+    { "method": "GET", "path": "/orders/summary" },
+    { "method": "GET", "path": "/orders" }
+  ]
+}

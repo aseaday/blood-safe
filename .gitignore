@@ -1,2 +1,3 @@
 /target
 /platform/hermit/target
+__pycache__/

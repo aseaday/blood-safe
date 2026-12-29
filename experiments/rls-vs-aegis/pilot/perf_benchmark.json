@@ -1,0 +1,106 @@
+{
+  "postgres": "postgres (PostgreSQL) 16.16 (Ubuntu 16.16-0ubuntu0.24.04.1)",
+  "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+  "python": "3.12.16",
+  "groups": {
+    "app_layer": {
+      "cold_start": {
+        "rounds": 5,
+        "samples_ms": [
+          181.242,
+          146.708,
+          128.089,
+          131.554,
+          123.123
+        ],
+        "median_ms": 131.554
+      },
+      "steady_c1": {
+        "concurrency": 1,
+        "requests": 200,
+        "warmup": 20,
+        "p50_ms": 6.708,
+        "p95_ms": 8.393,
+        "throughput_rps": 144.28,
+        "wall_s": 1.386,
+        "peak_rss_kib": 24712
+      },
+      "steady_c4": {
+        "concurrency": 4,
+        "requests": 200,
+        "warmup": 20,
+        "p50_ms": 12.815,
+        "p95_ms": 19.301,
+        "throughput_rps": 300.67,
+        "wall_s": 0.665,
+        "peak_rss_kib": 24180
+      }
+    },
+    "pg_rls": {
+      "cold_start": {
+        "rounds": 5,
+        "samples_ms": [
+          135.531,
+          129.364,
+          140.421,
+          131.102,
+          130.407
+        ],
+        "median_ms": 131.102
+      },
+      "steady_c1": {
+        "concurrency": 1,
+        "requests": 200,
+        "warmup": 20,
+        "p50_ms": 6.944,
+        "p95_ms": 8.42,
+        "throughput_rps": 141.37,
+        "wall_s": 1.415,
+        "peak_rss_kib": 23844
+      },
+      "steady_c4": {
+        "concurrency": 4,
+        "requests": 200,
+        "warmup": 20,
+        "p50_ms": 11.81,
+        "p95_ms": 18.018,
+        "throughput_rps": 315.35,
+        "wall_s": 0.634,
+        "peak_rss_kib": 25004
+      }
+    },
+    "aegis_wasm": {
+      "cold_start": {
+        "rounds": 5,
+        "samples_ms": [
+          10.947,
+          10.845,
+          10.612,
+          10.171,
+          10.546
+        ],
+        "median_ms": 10.612
+      },
+      "steady_c1": {
+        "concurrency": 1,
+        "requests": 200,
+        "warmup": 20,
+        "p50_ms": 1.677,
+        "p95_ms": 2.478,
+        "throughput_rps": 554.6,
+        "wall_s": 0.361,
+        "peak_rss_kib": 4528
+      },
+      "steady_c4": {
+        "concurrency": 4,
+        "requests": 200,
+        "warmup": 20,
+        "p50_ms": 3.186,
+        "p95_ms": 5.597,
+        "throughput_rps": 1109.29,
+        "wall_s": 0.18,
+        "peak_rss_kib": 7996
+      }
+    }
+  }
+}

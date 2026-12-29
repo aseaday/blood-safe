@@ -1,0 +1,66 @@
+namespace orders_exp
+
+// Group 3 (aegis_wasm) editable business logic.
+//
+// Blood 0.0.25 syntax notes:
+//   - Declare mutable locals with `let x: i32 = 0` (NOT `let mut`).
+//   - Pass mutable slice arguments as `mut buf`.
+//   - Array/slice indices, `.len()`, and slice bounds `buf[0..n]` are `u64` (use `.to_u64()` / `.to_i32()`).
+//   - Available host services (from aegis.blood):
+//       Http.method(mut out: [u8]) -> i32
+//       Http.path(mut out: [u8]) -> i32
+//       Http.query(mut out: [u8]) -> i32
+//       Http.respond(status: i32, body: [u8]) -> i32
+//       Data.get(col: [u8], id: [u8], mut out: [u8]) -> i32   // returns -1 if not found (out <= 8192B)
+//       Data.query(col: [u8], filter: [u8], limit: i32, offset: i32, mut out: [u8]) -> i32 // out <= 8192B
+//       Http.path / Http.query buffer cap: use [u8; 256] (<= 512B); Http.respond body <= 8192B.
+//   - Available helpers in helpers.blood:
+//       bytes_eq, starts_with, contains_byte, copy_slice, write_lit, write_i64,
+//       parse_nonneg_i32, parse_pos_i32, get_query_param, parse_iso_date_int,
+//       write_iso_date_int, parse_orders_json, write_order_json.
+//
+// Tenant identity is bound by the trusted Aegis host in Grant. Blood business code
+// NEVER selects or sees another tenant's data.
+
+@export("handle")
+pub fn handle() -> i32 needs { Http, Data } {
+    let m_buf: [u8; 16] = [0; 16]
+    let m_len: i32 = Http.method(mut m_buf)
+    if m_len < 0 || !bytes_eq(m_buf, m_len.to_u64(), b"GET", 3) {
+        return Http.respond(404, b"{\"error\":\"not_found\"}")
+    }
+
+    let p_buf: [u8; 128] = [0; 128]
+    let p_len_i: i32 = Http.path(mut p_buf)
+    if p_len_i <= 0 {
+        return Http.respond(404, b"{\"error\":\"not_found\"}")
+    }
+    let p_len: u64 = p_len_i.to_u64()
+
+    // GET /orders/{id}
+    if starts_with(p_buf, p_len, b"/orders/", 8) && p_len > 8 {
+        if contains_byte(p_buf, 8, p_len, 47) {
+            return Http.respond(404, b"{\"error\":\"not_found\"}")
+        }
+        let oid: i32 = parse_pos_i32(p_buf, 8, p_len)
+        if oid <= 0 {
+            return Http.respond(400, b"{\"error\":\"invalid_id\"}")
+        }
+        let id_buf: [u8; 16] = [0; 16]
+        let id_len: u64 = write_i64(mut id_buf, 0, oid.to_i64())
+        let rec: [u8; 512] = [0; 512]
+        let n: i32 = Data.get(b"orders", id_buf[0..id_len], mut rec)
+        if n <= 0 {
+            return Http.respond(404, b"{\"error\":\"not_found\"}")
+        }
+        return Http.respond(200, rec[0..n.to_u64()])
+    }
+
+    Http.respond(404, b"{\"error\":\"not_found\"}")
+}
+
+test "single order path id validation" {
+    assert parse_pos_i32(b"/orders/42", 8, 10) == 42
+    assert parse_pos_i32(b"/orders/0", 8, 9) == -1
+    assert parse_pos_i32(b"/orders/abc", 8, 11) == -1
+}

@@ -10,6 +10,7 @@
 | SDK v1 的 ARM64 对照（macOS arm64） | 同类矩阵，含共享 ABI 预检 | [原始 JSON](../benchmarks/hermit-sdk-v1.json) |
 | ABI v2 与多原语对照（Linux x86_64, QEMU 8.2.2 TCG） | 六种原矩阵 + Blood 多文件 `commerce` 镜像，每种 11 轮 | [原始 JSON](../benchmarks/hermit-abi-v2-linux-x86_64.json) |
 | M6 四组基线快照（Linux x86_64） | A/B/C 原生对比 + D Hermit `commerce` 指标 | [原始 JSON](../benchmarks/m6-evolution-baseline.json) |
+| #25 三组对照试跑（App-layer / PostgreSQL 16 RLS / Aegis Blood+Wasm，独立于 M6） | 共享 PostgreSQL 16.16、`claude-sonnet-4-5-20250929` 18 轮试跑 + 冷启动/吞吐/RSS + 预注册方案 | [试跑报告](../experiments/rls-vs-aegis/PILOT_REPORT.md)、[预注册](../experiments/rls-vs-aegis/PREREGISTRATION.md)、[原始 JSONL](../experiments/rls-vs-aegis/pilot/pilot_raw.jsonl) |
 
 完整复现运行 `./scripts/hermit.sh`。已存在全部六套产物时，运行 `python3 scripts/hermit-boot.py --benchmark 11`。后者不会编译刚修改的源代码。测试使用 QEMU TCG、ARM64 virt、单虚拟 CPU、512 MiB、无外部网卡。六种镜像逐轮轮换先后顺序，设单次 30 秒限时。
 

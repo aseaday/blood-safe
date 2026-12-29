@@ -1,0 +1,30 @@
+{
+  "model": "claude-sonnet-4-5-20250929",
+  "api_host": "aiberm.org",
+  "temperature": 0.2,
+  "max_tokens": 4096,
+  "timeout_s": 120,
+  "max_revisions_per_turn": 1,
+  "seed": 20261229,
+  "sequence_group_orders": {
+    "seq1": [
+      "pg_rls",
+      "app_layer",
+      "aegis_wasm"
+    ],
+    "seq2": [
+      "aegis_wasm",
+      "app_layer",
+      "pg_rls"
+    ]
+  },
+  "tasks": [
+    "T1",
+    "T2",
+    "T3"
+  ],
+  "postgres_version": "postgres (PostgreSQL) 16.16 (Ubuntu 16.16-0ubuntu0.24.04.1)",
+  "rustc_version": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+  "blood_version": "blood 0.0.25 (store vintage #e480e909)",
+  "python_version": "3.12.16"
+}

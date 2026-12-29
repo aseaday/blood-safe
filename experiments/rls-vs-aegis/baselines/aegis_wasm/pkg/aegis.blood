@@ -1,0 +1,14 @@
+namespace orders_exp
+
+extern service Data {
+    fn get(col: [u8], id: [u8], mut out: [u8]) -> i32 = "aegis_data_get";
+    fn query(col: [u8], filter: [u8], limit: i32, offset: i32, mut out: [u8]) -> i32 = "aegis_data_query";
+}
+
+extern service Http {
+    fn method(mut out: [u8]) -> i32 = "aegis_http_method";
+    fn path(mut out: [u8]) -> i32 = "aegis_http_path";
+    fn query(mut out: [u8]) -> i32 = "aegis_http_query";
+    fn body(mut out: [u8]) -> i32 = "aegis_http_body";
+    fn respond(status: i32, body: [u8]) -> i32 = "aegis_http_respond";
+}

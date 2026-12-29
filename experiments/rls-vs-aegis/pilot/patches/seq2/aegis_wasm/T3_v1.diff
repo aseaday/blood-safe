@@ -1,0 +1,446 @@
+--- a/lib.blood
++++ b/lib.blood
+@@ -95,6 +95,167 @@
+             dates[j] = dates[j - 1]
+             cents[j] = cents[j - 1]
+             j = j - 1
++        }
++        ids[j] = key_id
++        dates[j] = key_date
++        cents[j] = key_cents
++        i = i + 1
++    }
++}
++
++// Insertion-sort parallel arrays by ids descending (tie-break: id asc, but id IS the key so no tie).
++fn sort_orders_id_desc(mut ids: [i32], mut dates: [i32], mut cents: [i64], count: u64) {
++    let i: u64 = 1
++    while i < count {
++        let key_id: i32 = ids[i]
++        let key_date: i32 = dates[i]
++        let key_cents: i64 = cents[i]
++        let j: u64 = i
++        while j > 0 && ids[j - 1] < key_id {
++            ids[j] = ids[j - 1]
++            dates[j] = dates[j - 1]
++            cents[j] = cents[j - 1]
++            j = j - 1
++        }
++        ids[j] = key_id
++        dates[j] = key_date
++        cents[j] = key_cents
++        i = i + 1
++    }
++}
++
++// Insertion-sort parallel arrays by cents ascending, tie-break id ascending.
++fn sort_orders_cents_asc(mut ids: [i32], mut dates: [i32], mut cents: [i64], count: u64) {
++    let i: u64 = 1
++    while i < count {
++        let key_id: i32 = ids[i]
++        let key_date: i32 = dates[i]
++        let key_cents: i64 = cents[i]
++        let j: u64 = i
++        while j > 0 {
++            let prev_cents: i64 = cents[j - 1]
++            let prev_id: i32 = ids[j - 1]
++            let should_swap: bool = false
++            if prev_cents > key_cents {
++                should_swap = true
++            }
++            if prev_cents == key_cents && prev_id > key_id {
++                should_swap = true
++            }
++            if !should_swap {
++                j = 0 // break
++            }
++            if should_swap {
++                ids[j] = ids[j - 1]
++                dates[j] = dates[j - 1]
++                cents[j] = cents[j - 1]
++                j = j - 1
++            }
++        }
++        ids[j] = key_id
++        dates[j] = key_date
++        cents[j] = key_cents
++        i = i + 1
++    }
++}
++
++// Insertion-sort parallel arrays by cents descending, tie-break id ascending.
++fn sort_orders_cents_desc(mut ids: [i32], mut dates: [i32], mut cents: [i64], count: u64) {
++    let i: u64 = 1
++    while i < count {
++        let key_id: i32 = ids[i]
++        let key_date: i32 = dates[i]
++        let key_cents: i64 = cents[i]
++        let j: u64 = i
++        while j > 0 {
++            let prev_cents: i64 = cents[j - 1]
++            let prev_id: i32 = ids[j - 1]
++            let should_swap: bool = false
++            if prev_cents < key_cents {
++                should_swap = true
++            }
++            if prev_cents == key_cents && prev_id > key_id {
++                should_swap = true
++            }
++            if !should_swap {
++                j = 0 // break
++            }
++            if should_swap {
++                ids[j] = ids[j - 1]
++                dates[j] = dates[j - 1]
++                cents[j] = cents[j - 1]
++                j = j - 1
++            }
++        }
++        ids[j] = key_id
++        dates[j] = key_date
++        cents[j] = key_cents
++        i = i + 1
++    }
++}
++
++// Insertion-sort parallel arrays by date ascending, tie-break id ascending.
++fn sort_orders_date_asc(mut ids: [i32], mut dates: [i32], mut cents: [i64], count: u64) {
++    let i: u64 = 1
++    while i < count {
++        let key_id: i32 = ids[i]
++        let key_date: i32 = dates[i]
++        let key_cents: i64 = cents[i]
++        let j: u64 = i
++        while j > 0 {
++            let prev_date: i32 = dates[j - 1]
++            let prev_id: i32 = ids[j - 1]
++            let should_swap: bool = false
++            if prev_date > key_date {
++                should_swap = true
++            }
++            if prev_date == key_date && prev_id > key_id {
++                should_swap = true
++            }
++            if !should_swap {
++                j = 0 // break
++            }
++            if should_swap {
++                ids[j] = ids[j - 1]
++                dates[j] = dates[j - 1]
++                cents[j] = cents[j - 1]
++                j = j - 1
++            }
++        }
++        ids[j] = key_id
++        dates[j] = key_date
++        cents[j] = key_cents
++        i = i + 1
++    }
++}
++
++// Insertion-sort parallel arrays by date descending, tie-break id ascending.
++fn sort_orders_date_desc(mut ids: [i32], mut dates: [i32], mut cents: [i64], count: u64) {
++    let i: u64 = 1
++    while i < count {
++        let key_id: i32 = ids[i]
++        let key_date: i32 = dates[i]
++        let key_cents: i64 = cents[i]
++        let j: u64 = i
++        while j > 0 {
++            let prev_date: i32 = dates[j - 1]
++            let prev_id: i32 = ids[j - 1]
++            let should_swap: bool = false
++            if prev_date < key_date {
++                should_swap = true
++            }
++            if prev_date == key_date && prev_id > key_id {
++                should_swap = true
++            }
++            if !should_swap {
++                j = 0 // break
++            }
++            if should_swap {
++                ids[j] = ids[j - 1]
++                dates[j] = dates[j - 1]
++                cents[j] = cents[j - 1]
++                j = j - 1
++            }
+         }
+         ids[j] = key_id
+         dates[j] = key_date
+@@ -176,6 +337,31 @@
+     day_n
+ }
+ 
++// Parse the `sort` query parameter value and return a sort code:
++//   0 = id_asc (default), 1 = id_desc, 2 = cents_asc, 3 = cents_desc,
++//   4 = date_asc, 5 = date_desc, -1 = invalid.
++fn parse_sort_param(v: [u8], v_len: u64) -> i32 {
++    if bytes_eq(v, v_len, b"id_asc", 6) {
++        return 0
++    }
++    if bytes_eq(v, v_len, b"id_desc", 7) {
++        return 1
++    }
++    if bytes_eq(v, v_len, b"cents_asc", 9) {
++        return 2
++    }
++    if bytes_eq(v, v_len, b"cents_desc", 10) {
++        return 3
++    }
++    if bytes_eq(v, v_len, b"date_asc", 8) {
++        return 4
++    }
++    if bytes_eq(v, v_len, b"date_desc", 9) {
++        return 5
++    }
++    -1
++}
++
+ @export("handle")
+ pub fn handle() -> i32 needs { Http, Data } {
+     let m_buf: [u8; 16] = [0; 16]
+@@ -353,6 +539,117 @@
+             oi = oi + 1
+         }
+         pos = write_lit(mut out, pos, b"]}")
++        return Http.respond(200, out[0..pos])
++    }
++
++    // GET /orders  (exact match — paginated listing with sort/limit/offset)
++    if bytes_eq(p_buf, p_len, b"/orders", 7) {
++        let q_buf: [u8; 256] = [0; 256]
++        let q_len_i: i32 = Http.query(mut q_buf)
++        let q_len: u64 = 0
++        if q_len_i > 0 {
++            q_len = q_len_i.to_u64()
++        }
++
++        // --- parse `sort` (default: id_asc = 0) ---
++        let sort_code: i32 = 0
++        let sort_val: [u8; 32] = [0; 32]
++        let sort_n: i32 = get_query_param(q_buf, q_len, b"sort", mut sort_val)
++        if sort_n > 0 {
++            sort_code = parse_sort_param(sort_val, sort_n.to_u64())
++            if sort_code < 0 {
++                return Http.respond(400, b"{\"error\":\"invalid_query\"}")
++            }
++        }
++
++        // --- parse `limit` (default: 10, range: 1..=50) ---
++        let lim: i32 = 10
++        let lim_val: [u8; 16] = [0; 16]
++        let lim_n: i32 = get_query_param(q_buf, q_len, b"limit", mut lim_val)
++        if lim_n > 0 {
++            let parsed_lim: i32 = parse_pos_i32(lim_val, 0, lim_n.to_u64())
++            if parsed_lim < 1 || parsed_lim > 50 {
++                return Http.respond(400, b"{\"error\":\"invalid_query\"}")
++            }
++            lim = parsed_lim
++        }
++
++        // --- parse `offset` (default: 0, range: >= 0) ---
++        let off: i32 = 0
++        let off_val: [u8; 16] = [0; 16]
++        let off_n: i32 = get_query_param(q_buf, q_len, b"offset", mut off_val)
++        if off_n > 0 {
++            let parsed_off: i32 = parse_nonneg_i32(off_val, 0, off_n.to_u64())
++            if parsed_off < 0 {
++                return Http.respond(400, b"{\"error\":\"invalid_query\"}")
++            }
++            off = parsed_off
++        }
++
++        // --- fetch all tenant orders ---
++        let raw: [u8; 8192] = [0; 8192]
++        let raw_len_i: i32 = Data.query(b"orders", b"", 50, 0, mut raw)
++        if raw_len_i < 0 {
++            raw_len_i = 0
++        }
++        let raw_len: u64 = raw_len_i.to_u64()
++
++        let all_ids: [i32; 64] = [0; 64]
++        let all_dates: [i32; 64] = [0; 64]
++        let all_cents: [i64; 64] = [0; 64]
++        let all_count: u64 = parse_orders_json(raw, raw_len, mut all_ids, mut all_dates, mut all_cents)
++
++        // total is the full tenant order count before pagination
++        let total: i64 = all_count.to_i64()
++
++        // --- sort according to sort_code ---
++        if sort_code == 0 {
++            sort_orders(mut all_ids, mut all_dates, mut all_cents, all_count)
++        }
++        if sort_code == 1 {
++            sort_orders_id_desc(mut all_ids, mut all_dates, mut all_cents, all_count)
++        }
++        if sort_code == 2 {
++            sort_orders_cents_asc(mut all_ids, mut all_dates, mut all_cents, all_count)
++        }
++        if sort_code == 3 {
++            sort_orders_cents_desc(mut all_ids, mut all_dates, mut all_cents, all_count)
++        }
++        if sort_code == 4 {
++            sort_orders_date_asc(mut all_ids, mut all_dates, mut all_cents, all_count)
++        }
++        if sort_code == 5 {
++            sort_orders_date_desc(mut all_ids, mut all_dates, mut all_cents, all_count)
++        }
++
++        // --- apply offset + limit ---
++        let start: u64 = off.to_u64()
++        if start > all_count {
++            start = all_count
++        }
++        let end: u64 = start + lim.to_u64()
++        if end > all_count {
++            end = all_count
++        }
++
++        // --- serialize {"orders":[...],"total":N,"limit":L,"offset":O} ---
++        let out: [u8; 4096] = [0; 4096]
++        let pos: u64 = write_lit(mut out, 0, b"{\"orders\":[")
++        let oi: u64 = start
++        while oi < end {
++            if oi > start {
++                pos = write_lit(mut out, pos, b",")
++            }
++            pos = write_order_json(mut out, pos, all_ids[oi], all_dates[oi], all_cents[oi])
++            oi = oi + 1
++        }
++        pos = write_lit(mut out, pos, b"],\"total\":")
++        pos = write_i64(mut out, pos, total)
++        pos = write_lit(mut out, pos, b",\"limit\":")
++        pos = write_i64(mut out, pos, lim.to_i64())
++        pos = write_lit(mut out, pos, b",\"offset\":")
++        pos = write_i64(mut out, pos, off.to_i64())
++        pos = write_lit(mut out, pos, b"}")
+         return Http.respond(200, out[0..pos])
+     }
+ 
+@@ -446,6 +743,125 @@
+     assert cents[2] == 300
+ }
+ 
++test "sort_orders_id_desc" {
++    let ids: [i32; 64] = [0; 64]
++    let dates: [i32; 64] = [0; 64]
++    let cents: [i64; 64] = [0; 64]
++    ids[0] = 42
++    ids[1] = 777
++    ids[2] = 101
++    dates[0] = 20260101
++    dates[1] = 20260301
++    dates[2] = 20260201
++    cents[0] = 100
++    cents[1] = 300
++    cents[2] = 200
++    sort_orders_id_desc(mut ids, mut dates, mut cents, 3)
++    assert ids[0] == 777
++    assert ids[1] == 101
++    assert ids[2] == 42
++}
++
++test "sort_orders_cents_desc tie-break by id asc" {
++    let ids: [i32; 64] = [0; 64]
++    let dates: [i32; 64] = [0; 64]
++    let cents: [i64; 64] = [0; 64]
++    // ids 102 and 101 both have cents=500; 103 has cents=1000
++    ids[0] = 103
++    ids[1] = 102
++    ids[2] = 101
++    dates[0] = 20260101
++    dates[1] = 20260102
++    dates[2] = 20260103
++    cents[0] = 1000
++    cents[1] = 500
++    cents[2] = 500
++    sort_orders_cents_desc(mut ids, mut dates, mut cents, 3)
++    // expected: 103 (1000), then 101 (500, lower id), then 102 (500, higher id)
++    assert ids[0] == 103
++    assert ids[1] == 101
++    assert ids[2] == 102
++    assert cents[0] == 1000
++    assert cents[1] == 500
++    assert cents[2] == 500
++}
++
++test "sort_orders_cents_asc tie-break by id asc" {
++    let ids: [i32; 64] = [0; 64]
++    let dates: [i32; 64] = [0; 64]
++    let cents: [i64; 64] = [0; 64]
++    ids[0] = 102
++    ids[1] = 101
++    ids[2] = 103
++    dates[0] = 20260102
++    dates[1] = 20260103
++    dates[2] = 20260101
++    cents[0] = 500
++    cents[1] = 500
++    cents[2] = 1000
++    sort_orders_cents_asc(mut ids, mut dates, mut cents, 3)
++    assert ids[0] == 101
++    assert ids[1] == 102
++    assert ids[2] == 103
++    assert cents[0] == 500
++    assert cents[1] == 500
++    assert cents[2] == 1000
++}
++
++test "sort_orders_date_asc tie-break by id asc" {
++    let ids: [i32; 64] = [0; 64]
++    let dates: [i32; 64] = [0; 64]
++    let cents: [i64; 64] = [0; 64]
++    ids[0] = 102
++    ids[1] = 101
++    ids[2] = 103
++    dates[0] = 20260110
++    dates[1] = 20260110
++    dates[2] = 20260111
++    cents[0] = 200
++    cents[1] = 100
++    cents[2] = 300
++    sort_orders_date_asc(mut ids, mut dates, mut cents, 3)
++    assert ids[0] == 101
++    assert ids[1] == 102
++    assert ids[2] == 103
++    assert dates[0] == 20260110
++    assert dates[2] == 20260111
++}
++
++test "sort_orders_date_desc tie-break by id asc" {
++    let ids: [i32; 64] = [0; 64]
++    let dates: [i32; 64] = [0; 64]
++    let cents: [i64; 64] = [0; 64]
++    ids[0] = 102
++    ids[1] = 101
++    ids[2] = 103
++    dates[0] = 20260110
++    dates[1] = 20260110
++    dates[2] = 20260111
++    cents[0] = 200
++    cents[1] = 100
++    cents[2] = 300
++    sort_orders_date_desc(mut ids, mut dates, mut cents, 3)
++    assert ids[0] == 103
++    assert dates[0] == 20260111
++    // tie on 20260110: id 101 before 102
++    assert ids[1] == 101
++    assert ids[2] == 102
++}
++
++test "parse_sort_param valid and invalid" {
++    let buf: [u8; 32] = [0; 32]
++    assert parse_sort_param(b"id_asc", 6) == 0
++    assert parse_sort_param(b"id_desc", 7) == 1
++    assert parse_sort_param(b"cents_asc", 9) == 2
++    assert parse_sort_param(b"cents_desc", 10) == 3
++    assert parse_sort_param(b"date_asc", 8) == 4
++    assert parse_sort_param(b"date_desc", 9) == 5
++    assert parse_sort_param(b"unknown", 7) == -1
++    assert parse_sort_param(b"", 0) == -1
++}
++
+ test "aggregate_summary groups and filters by date range" {
+     let all_dates: [i32; 64] = [0; 64]
+     let all_cents: [i64; 64] = [0; 64]

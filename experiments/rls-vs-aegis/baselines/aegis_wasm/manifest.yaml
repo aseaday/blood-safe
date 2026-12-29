@@ -1,0 +1,28 @@
+application: orders_exp
+capabilities:
+  http:
+    routes:
+      - method: GET
+        path: "/orders/{id}"
+      - method: GET
+        path: "/orders/batch"
+      - method: GET
+        path: "/orders/summary"
+      - method: GET
+        path: "/orders"
+    max_request_bytes: 1024
+    max_response_bytes: 8192
+  data:
+    isolation: tenant
+    max_record_bytes: 8192
+    max_query_limit: 50
+    collections:
+      - name: orders
+        operations: [get, query]
+        filter_fields: [order_date]
+        readable_fields: [order_id, order_date, cents]
+  compute:
+    memory_pages: 64
+    fuel: 2000000
+    host_calls: 64
+    timeout_ms: 2000
